@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "文件标签往返",
+  "app": "com.apple.DocumentsApp",
+  "steps": [
+    { "expect": [{ "id": "DOC.browsingModeTabBar" }, { "label": "最近项目", "kind": "button", "selected": true }] },
+    {
+      "tap": { "label": "浏览", "kind": "button" },
+      "instruction": "切换到浏览标签",
+      "watch": true,
+      "expect": [{ "label": "浏览", "kind": "button", "selected": true }]
+    },
+    {
+      "tap": { "label": "最近项目", "kind": "button" },
+      "instruction": "回到最近项目标签",
+      "watch": true,
+      "expect": [{ "label": "最近项目", "kind": "button", "selected": true }]
+    }
+  ]
+}

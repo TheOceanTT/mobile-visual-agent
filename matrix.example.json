@@ -1,0 +1,5 @@
+[
+  { "mode": "probe", "device": "ios-simulator-udid", "serverEnv": "IOS_ARGENT_URL", "tokenEnv": "IOS_ARGENT_TOKEN" },
+  { "mode": "probe", "device": "android-serial", "serverEnv": "ANDROID_ARGENT_URL", "tokenEnv": "ANDROID_ARGENT_TOKEN" },
+  { "mode": "probe", "device": "harmony-id", "serverEnv": "HARMONY_ARGENT_URL", "tokenEnv": "HARMONY_ARGENT_TOKEN" }
+]

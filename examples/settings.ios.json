@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "打开通用设置并返回",
+  "app": "com.apple.Preferences",
+  "steps": [
+    { "expect": [{ "id": "com.apple.settings.general" }] },
+    {
+      "tap": { "id": "com.apple.settings.general" },
+      "instruction": "打开通用设置",
+      "watch": true,
+      "expect": [{ "id": "BackButton" }, { "id": "About", "kind": "button" }]
+    },
+    {
+      "tap": { "id": "BackButton" },
+      "instruction": "返回上一级",
+      "expect": [{ "id": "com.apple.settings.general" }]
+    }
+  ]
+}
