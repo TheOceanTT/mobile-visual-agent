@@ -1,74 +1,121 @@
 # Mobile Visual Agent
 
-本项目按 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE) 公开源码。第 2 条排除了 Anthropic 及其指定关联方和系统。第三方依赖沿用[各自的许可条款](THIRD_PARTY.md)。
+**English** · [简体中文](README.zh-CN.md)
 
-A Node.js mobile UI automation runtime for natural-language tasks, repeatable scenarios and short visual checks. See [dependencies and licensing](THIRD_PARTY.md).
+Run a mobile task in plain language or turn a UI interaction into a repeatable end-to-end test. This Node.js runtime uses [Argent](https://github.com/software-mansion/argent) to inspect controls, tap them and sample the screen. The app under test needs no code changes. Both the local command parser and fixed tests work without a model key.
 
-用一句话驱动测试设备，或者用固定用例执行可重复的界面断言、点击和短时视觉检查。运行器不需要导入被测应用的代码，也不需要给客户端集成 SDK。当前适用于有可识别控件的流程。每个用例绑定一个应用，换应用就换文件。
+**Can a test catch a tab that flickers back?** In the [Files example](examples/files.ios.json), the runtime taps **Browse** and checks that it becomes selected. It also watches the tab for two seconds. If a sample shows the old appearance returning, the test fails even when the final screen looks correct.
 
-## [自然语言操作](TASKS.md)
+[Quick start](#quick-start) · [Natural-language tasks](#natural-language-tasks) · [E2E tests](#e2e-tests) · [Visual checks](#visual-checks) · [Reports and CI](#reports-and-ci)
 
-```sh
-node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
-  --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' --expect 通用
-```
+## Quick start
 
-默认用本地中文指令。只描述目标时，使用 `--planner model --allow-ui` 连接模型，或由已有 AI 助手使用 `--planner host --allow-ui` 逐步决策。无需 JSON。安装、设备前置条件、数据授权和调用方式见[任务指南](TASKS.md)。
-
-## 固定用例
-
-例如，在「文件」里切到「浏览」，等标签变成选中状态，再检查它有没有短暂跳回去。执行器先读控件树找到目标，确认位置和图像后点击。画面持续采集两秒，最后再读控件树核对结果。中间出现旧画面，即使最终标签正确也会报错。
-
-## 本地试用
-
-设备操作默认通过 Argent，图像处理使用 pngjs。部分上游二进制文件采用专有许可。此仓库只包含项目源码、依赖清单与文档，详情见[第三方依赖](THIRD_PARTY.md)。
-
-建议 Node.js 24.15+ 的 24.x 版本。只运行以下命令不会连接设备。
+Use Node.js 24.x (24.15 or later) and npm. These checks run without a device, model or app build.
 
 ```sh
+git clone https://github.com/TheOceanTT/mobile-visual-agent.git
+cd mobile-visual-agent
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 node cli.mjs validate --case examples/settings.ios.json
 node cli.mjs validate --case examples/files.ios.json
 ```
 
-真实设备执行前，先在指定设备打开被测应用并进入用例起点。使用专用测试设备和已授权的测试数据。工具不承担设备预约、安装、登录或账号绑定。
+Each example should print `{"valid":true,"steps":3}`. Validation checks the file format. Only a device run can confirm that the selectors match.
 
-| 随附用例 | 起点 | 动作与验收 |
-| --- | --- | --- |
-| [系统设置](examples/settings.ios.json) | 设置首页，通用可见 | 进入通用，确认返回按钮和关于本机入口可见，返回首页 |
-| [系统文件](examples/files.ios.json) | 中文界面，最近项目标签已选中 | 切换到浏览，再切回最近项目。两步都检查画面回退 |
+### First device run
 
-普通终端默认使用 Argent。DEVICE 是已经就绪的 UDID 或 Android serial。不同驱动的控件树可能不同，运行前用 inspect 确认标识。以下命令假定设备已在设置首页。
+Use an authorized test device with the app installed and any sign-in complete. Set up [Argent](https://docs.swmansion.com/argent/docs/fundamentals/installation/) for your platform. For this example, start an iOS simulator and open **Settings** at the top level with **General** visible. Replace the placeholder with its UDID.
 
 ```sh
+export DEVICE='your-simulator-udid'
 node cli.mjs run --device "$DEVICE" --mode probe
 node cli.mjs run --device "$DEVICE" --mode inspect --app com.apple.Preferences
 node cli.mjs run --device "$DEVICE" --case examples/settings.ios.json
 ```
 
-本地 T3 Device 面板使用已打开目标应用的绑定会话，PANEL 是面板返回的 agent-device 绝对路径。这里的批量取帧依赖本地 iOS 模拟器、Runner 截图、batch 和可实时读取的共享文件目录。
+`probe` checks device discovery. Check `capabilities.automation` in its report before running tasks. `inspect` prints available selectors. The test opens **General**, checks for **About** and the back button, then returns to Settings. The final CLI line includes `status` and the report path in `file`.
+
+| Target | What has been verified |
+| --- | --- |
+| iOS simulator | Settings and Files scenarios, local commands and host-driven tasks ran on an iPhone 17 Pro simulator with iOS 26.5 in Simplified Chinese via the T3 Device panel. |
+| Android | The Argent driver accepts an Android serial for automation. Device execution is unverified. |
+| Physical iOS devices and HarmonyOS | The default driver can probe devices listed by Argent. Its task and scenario execution is disabled for these targets. |
+
+The [verification notes](VERIFICATION.md) are in Chinese. Direct Argent device runs, live remote model inference, cloud devices and other locales remain unverified. A local loopback test covers the Argent client protocol.
+
+<details>
+<summary>Using the optional T3 Device panel</summary>
+
+Open the target app in the bound session first. Set `PANEL` to the absolute path of its `agent-device` command. Add the panel option to each device command.
 
 ```sh
 node cli.mjs run --device "$DEVICE" --panel "$PANEL" --case examples/settings.ios.json
 ```
 
-## 接入另一个应用
+Batch capture requires a local iOS simulator, Runner screenshots, batch support and a shared directory that can be read as frames arrive.
 
-1. 在测试设备打开目标界面。将 APP 设为真实的 bundle ID 或包名。运行 `node cli.mjs run --device "$DEVICE" --mode inspect --app "$APP"`，需要面板时追加 `--panel "$PANEL"`。只在可信终端用 `--labels` 显示文字。控件列表直接输出到终端，不写入报告。
-2. 新建用例文件，可放在项目之外。以下是假想应用的例子。优先使用稳定的 id。Android 的资源标识一般需要写完整的包名前缀。
-3. 先用 validate 检查，再用 run 执行。校验只检查配置格式，选择器是否真的匹配由设备执行验证。
+</details>
+
+## Natural-language tasks
+
+Use `--task` for a one-off request. No JSON file is needed. The default parser understands a small **Chinese command grammar**. This example means “Open General, go to About, read the iOS version, then go back twice.” Start on the Chinese Settings home screen.
+
+```sh
+node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
+  --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' --expect 通用
+```
+
+`--open` launches the app and may restore its previous page. `--expect` independently checks for an exact label or ID on the final screen. Read values appear in `readings` in the terminal.
+
+| Planner | When to use it | What leaves the runtime |
+| --- | --- | --- |
+| `local` (default) | You know the sequence. Use Chinese verbs such as 打开 (open), 读取 (read) and 返回 (back) with full labels or IDs. | No model request. |
+| `--planner model --allow-ui` | Give a goal to a Chat Completions compatible model. | Task, candidate controls, selection state and action history. Full screenshots require `--allow-screen` and an image-capable model. |
+| `--planner host --allow-ui` | An existing assistant manages the CLI process. | Observations and decisions pass over standard output and input. A standalone terminal will wait for the host. |
+
+For an English goal, configure `VISION_URL` with the full HTTPS endpoint (HTTP is allowed on loopback), `VISION_MODEL` and optionally `VISION_TOKEN` in the environment. This example assumes English Settings and a model that understands the request.
+
+```sh
+node cli.mjs run --device "$DEVICE" --app com.apple.Preferences \
+  --planner model --allow-ui \
+  --task 'Open General, read the iOS version in About, then return to Settings.' \
+  --expect General
+```
+
+Each turn uses current control references. While a decision is pending, the runtime samples tappable regions. It rejects a tap if it observed the target change, even if the target later looked the same. It rechecks the foreground app and target before acting. A tap with an unknown outcome is never retried automatically.
+
+Tasks run in the foreground for up to 16 turns, 45 seconds per decision and 120 seconds overall. They support navigation, reading and waiting. Use a fixed test for the two-second visual check. The [task guide](TASKS.md) covers the host protocol and Node.js API in Chinese.
+
+## E2E tests
+
+A scenario binds one app to a sequence of checks and taps. Open the app at the specified starting point before running the test.
+
+| Example | Starting point | Checks |
+| --- | --- | --- |
+| [Settings](examples/settings.ios.json) | Settings home with General visible | Open General, verify About and Back, return home. |
+| [Files](examples/files.ios.json) | Chinese Files with 最近项目 (Recents) selected | Switch to 浏览 (Browse) and back. Watch both transitions. |
+
+### Add your own app
+
+Set `APP` to the bundle ID or package name. On a trusted terminal, add `--labels` to display visible text. Prefer stable IDs, including the package prefix for Android resource IDs when present.
+
+```sh
+node cli.mjs run --device "$DEVICE" --mode inspect --app "$APP"
+```
+
+Save a file such as `gallery.json` using your app's actual selectors. This example uses fictional IDs.
 
 ```json
 {
   "version": 1,
-  "name": "切换到列表视图",
+  "name": "Switch to list view",
   "app": "org.example.gallery",
   "steps": [
     { "expect": [{ "id": "gallery.root" }] },
     {
       "tap": { "id": "gallery.list" },
-      "instruction": "选择列表视图",
+      "instruction": "Select list view",
       "watch": true,
       "expect": [{ "id": "gallery.list", "selected": true }]
     }
@@ -76,25 +123,64 @@ node cli.mjs run --device "$DEVICE" --panel "$PANEL" --case examples/settings.io
 }
 ```
 
-| 字段 | 约定 |
+```sh
+node cli.mjs validate --case gallery.json
+node cli.mjs run --device "$DEVICE" --case gallery.json
+```
+
+| Field | Contract |
 | --- | --- |
-| app | 前台包名必须完全一致。弹窗、截断树、前台不符都会中止 |
-| steps | 按顺序执行，支持任意数量的断言和单击步骤 |
-| tap | 可省略，省略时只验证 expect。按钮不可用、位置越界、匹配不唯一或复核时目标变化均不派发 |
-| expect | 每步必填的非空数组，所有选择器均需唯一匹配。等待上限约 8 秒。选择器支持 id、label、kind、selected，至少填写 id 或 label。多字段按且匹配 |
-| watch | 可选。开启后检查点击前目标矩形内的画面变化，适合选中态切换或该区域有明显变化的导航。持续动画、遮挡、布局移动均可能影响判定 |
-| instruction | 可选。仅在模型模式下使用，描述该步骤的目标。缺省时使用选择器作为说明 |
+| `app` | Must match the foreground app. An alert or truncated UI tree interrupts execution. |
+| `expect` | Required on every step. All selectors must match uniquely within about eight seconds. Use `id` or `label`, optionally with `kind` and `selected`. All supplied fields must match. |
+| `tap` | Omit for an assertion-only step. An ambiguous, disabled, out-of-bounds or changed target blocks the tap. |
+| `watch` | Optional on a tap. Tracks the original target rectangle. Best for a visible change in a stable location. |
+| `instruction` | Optional on a tap. Describes the step to the visual model. Defaults to the tap selector. |
 
-JSON 只描述明确的动作和检查，不含脚本。当前动作集仅支持点击。滚动、输入、跨应用流程和仅有像素、没有控件节点的目标仍需扩展。不要用未经审核的用例触发交易、删除或对外发送等操作。
+The default `hybrid` mode checks controls and images locally. With `--mode agent --allow-crops`, a vision model receives the target crop and instruction. It can approve or refuse the proposed tap. The scenario still controls the steps and pass criteria.
 
-## 执行模式与集成
+Tasks and JSON scenarios require identifiable controls in one app. They do not support arbitrary coordinates, swipes, typing or cross-app flows. Review inputs before running them. Button filters cannot prevent every side effect.
 
-- 默认 hybrid 在本地检查控件和图像。无需模型密钥。
-- 使用 `--mode agent --allow-crops` 必须显式允许传出目标裁片。为可信的 Chat Completions 兼容服务配置 VISION_URL、VISION_MODEL 和可选 VISION_TOKEN。只发送目标裁片与步骤说明，裁片也可能包含敏感内容。模型只可批准 tap 或拒绝 stop，不能自行生成坐标、增改步骤或决定验收结果。
-- `node cli.mjs run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` 直接调用 Argent 检查并执行已审核的 YAML。回放的动作及限制由该 YAML 定义，不经过 JSON 运行器。
-- 固定用例将 run 换成 submit 可后台执行。用 `node cli.mjs status "$RUN_ID"` 查询，`node cli.mjs stop "$RUN_ID"` 请求停止。停止后不能撤销已提交的动作，回执 unknown 时先检查现场。任务收尾后释放本地设备锁，不会关闭应用或强制退回首页。
-- CI 使用 `node matrix.mjs "$MATRIX_FILE"`。参考 [矩阵模板](matrix.example.json)，每行一个独立 worker，设备不能重复。模板默认只探测。需执行时将行的 mode 改为 hybrid，添加 case 文件路径，路径相对启动目录。只使用可信服务和配置，凭据由环境变量提供。
-- 作为 Node.js 库使用时，从 [index.mjs](index.mjs) 导入 runScenario。调用方负责设备独占和资源目录。自定义驱动提供 tree(signal)、capture(signal)、tap(frame, signal, ref)，分别返回标准化节点树、PNG 字节和动作回执。失败时抛错。矩形使用屏幕宽高归一化的 x、y、width、height。
+## Visual checks
+
+For a watched tap, the runtime samples screenshots and compares the original target region with its appearance before and after the action. The two-second window starts at the first sample matching the final appearance.
+
+- **Fail** if a sample returns to the original appearance or the UI assertions fail.
+- **Review** if the transition is ambiguous, coverage is too short, or sampling gaps, delivery gaps or decoding lag exceed 250 ms.
+- **Pass** when the assertions hold and the samples cover the window without a detected reversal.
+
+In the [simulator run](VERIFICATION.md), each watched step produced 19–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
+
+<details>
+<summary>Frame sources, thresholds and optional video</summary>
+
+Argent requests successive screenshots after a tap. The panel batches a tap with 24 captures and reads each file as it arrives. Timestamps reflect SDK responses or local file writes. They do not measure display refresh. The initial and final regions must differ by at least 2% of pixels. A difference of 24 or more in any RGB channel counts as a changed pixel. These thresholds have not been calibrated across devices.
+
+Use `--video` with FFmpeg installed and a recording-capable driver to independently check video timestamps on watched steps. A reversal from either source fails the step. A video sampling gap alone does not override a complete live result.
+
+</details>
+
+## Reports and CI
+
+Each run writes `.runs/<id>/report.json`. Use the exit code in CI.
+
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| 0 | `pass` | Checks passed. |
+| 1 | `fail` | An assertion failed or a visual reversal was detected. |
+| 2 | `review` | The evidence was inconclusive. Inspect the step before accepting it. |
+| 3 | `error` | Execution failed. Check the reason and device state. |
+| 4 | `stopped` | A stop was requested. |
+
+Keep secrets in environment variables. UI labels, readings, crops and screenshots can contain private data. Task reports omit raw task text, readings and full screens. For fixed tests, `--evidence` saves sampled crops. Device tools and model services have their own retention policies.
+
+- **Background tests** — Replace `run` with `submit` for a fixed scenario. Use `node cli.mjs status "$RUN_ID"` or `node cli.mjs stop "$RUN_ID"`. Stopping cannot undo an action. Inspect the device if the receipt is unknown.
+- **Multiple devices** — Run `node matrix.mjs "$MATRIX_FILE"` with a copy of the [matrix template](matrix.example.json). Replace device IDs and configure the named HTTPS endpoint and token variables. Each row runs in its own process on a distinct device. The template probes only. Set `mode` to `hybrid` and provide a `case` path relative to the working directory to run tests.
+- **Argent replay** — `node cli.mjs run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` checks and executes a reviewed YAML flow directly through Argent. The JSON runtime's checks do not apply.
+
+<details>
+<summary>Node.js integration</summary>
+
+Import from [index.mjs](index.mjs). Set `CASE_FILE` and `DEVICE` before running this ES module from the repository root.
 
 ```js
 import { readFile } from 'node:fs/promises'
@@ -106,10 +192,10 @@ const result = await runScenario(scenario, { driver })
 console.log(result.status)
 ```
 
-## 证据与边界
+Library callers manage exclusive device access and artifact directories. A custom driver supplies `tree(signal)`, `capture(signal)` and `tap(frame, signal, ref)` for normalized nodes, PNG bytes and tap confirmation. Use normalized screen coordinates for `x`, `y`, `width` and `height`. Throw on failure.
 
-报告保存在 `.runs/<id>/report.json`。退出码 0 通过、1 断言失败、2 需复核、3 执行错误、4 已停止。CLI 默认只保留测试名、统计、摘要和步骤状态。用 `--evidence` 才会写出观察区域的裁片，避免在用例名称中包含隐私数据。工具服务本身的产物留存遵循相应环境策略。
+</details>
 
-观察窗口内不反复读控件树。面板将一次点击和 24 张原图放在同一个批次，边写边解码。Argent 路径在点击后连续读取 SDK 截图。取图时间分别以本机文件写入或 SDK 返回为准，不是设备屏幕刷新时间。初始和最终样式的差异需达到 2% 像素，RGB 任一通道变化至少 24 计为不同。以最终样式首次出现为窗口起点，观察 2,000 毫秒。中途回到原样式则失败，样式不明确、覆盖不足、取图间隔、解码交付间隔或延迟超过 250 毫秒均需复核。参数尚未跨机型标定。
+## License
 
-加 `--video` 可用 ffmpeg 独立核对录像的原始时间戳。录像单纯缺帧不覆盖完整的在线结论，任一来源发现回退均失败。没有观察的步骤不录制。更多结果见[验证记录](VERIFICATION.md)。
+Source is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the related parties and systems it defines. [Third-party components](THIRD_PARTY.md) retain their own terms, including separate restrictions on certain Argent binaries.
