@@ -2,7 +2,7 @@
 
 This repository contains source code and Cargo and npm lockfiles. It does not ship device binaries, preinstalled dependencies, model weights or access credentials. Install dependencies from their publishers with `cargo build --release --locked` and `npm ci --ignore-scripts`.
 
-The [Rust manifest](Cargo.toml) lists the runtime dependencies, including Tokio, serde, reqwest, image and clap. [Cargo.lock](Cargo.lock) pins the complete dependency graph. Use `cargo metadata --locked --format-version 1` to inspect individual packages and license metadata.
+The [Rust manifest](Cargo.toml) lists the runtime dependencies, including Tokio, serde, reqwest, image and clap. The suite reader uses [calamine](https://crates.io/crates/calamine) for Excel and [csv](https://crates.io/crates/csv) for CSV input. [Cargo.lock](Cargo.lock) pins the complete dependency graph. Use `cargo metadata --locked --format-version 1` to inspect individual packages and license metadata.
 
 | Component | Purpose | Terms |
 | --- | --- | --- |

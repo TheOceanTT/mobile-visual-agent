@@ -1,7 +1,8 @@
 use crate::{
     driver::{Driver, Node, text},
     planner::{Planner, Proposal, decide},
-    visual::{decode, hash, png},
+    suite::{Checks, Visual},
+    visual::{Watch, decode, hash, png},
 };
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
@@ -78,6 +79,12 @@ async fn page(driver: &mut Driver, app: &str) -> Result<Page> {
     }
     Ok(p)
 }
+pub async fn baseline(d: &mut Driver, app: &str) -> Result<Vec<Value>> {
+    let items = page(d, app).await?.items;
+    ensure!(!items.is_empty(), "no_visible_nodes");
+    Ok(items)
+}
+
 struct Snapshot {
     page: Page,
     bytes: Option<Vec<u8>>,
@@ -144,6 +151,11 @@ struct Local<'a> {
     action: &'static str,
     label: &'a str,
 }
+pub fn validate_commands(task: &str) -> Result<()> {
+    ensure!(parse(task)?.len() < 16, "step_limit");
+    Ok(())
+}
+
 fn parse(task: &str) -> Result<Vec<Local<'_>>> {
     let mut steps = vec![];
     for raw in task
@@ -262,6 +274,7 @@ pub struct Task<'a> {
     pub planner: Planner,
     pub screen: bool,
     pub open: bool,
+    pub checks: Option<Checks<'a>>,
 }
 impl Task<'_> {
     async fn choose(
@@ -330,10 +343,28 @@ impl Task<'_> {
         node: &Node,
         step: &mut Value,
     ) -> Result<()> {
-        d.checkpoint().await?;
-        step["receipt"] = json!("unknown");
-        d.tap(node).await?;
-        step["receipt"] = json!("acknowledged");
+        if matches!(
+            self.checks.and_then(|c| c.visual),
+            Some(Visual::Reversion | Visual::White)
+        ) {
+            let rect = node.frame.context("invalid_bounds")?;
+            let before = rect.crop(&s.image)?;
+            let mut watch = Watch::new(&before, rect);
+            watch.check_white = matches!(self.checks.and_then(|c| c.visual), Some(Visual::White));
+            crate::scenario::dispatch(d, node, step, Some(&mut watch), None, &mut |_| Ok(()))
+                .await?;
+            let after = d.image(None).await?;
+            step["process"] = watch.finish(&rect.crop(&after)?)?;
+            if let Some(dir) = self.checks.and_then(|c| c.evidence)
+                && let Some(i) = step["process"]["firstDifference"].as_u64()
+            {
+                let name = format!("failure-{}.png", step["index"]);
+                std::fs::write(dir.join(&name), watch.failure_crop(i as usize)?)?;
+                step["evidence"] = json!(name);
+            }
+        } else {
+            crate::scenario::dispatch(d, node, step, None, None, &mut |_| Ok(())).await?;
+        }
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
             sleep(Duration::from_millis(200)).await;
@@ -393,9 +424,16 @@ impl Task<'_> {
                 let item = &items[i];
                 match action {
                     "done" => {
-                        let ok = self
-                            .expect
-                            .is_none_or(|e| items.iter().any(|v| v["label"] == e || v["id"] == e));
+                        let ok = self.expect.is_none_or(|e| {
+                            items.iter().any(|v| {
+                                let matches = v["label"] == e
+                                    || v["id"] == e
+                                    || self.checks.is_some() && field(text(v, "label")).0 == e;
+                                matches
+                                    && (!self.checks.is_some_and(|c| c.selected)
+                                        || v["selected"] == true)
+                            })
+                        });
                         step["status"] = json!(if ok { "pass" } else { "fail" });
                         report["status"] = step["status"].clone();
                         if !ok {
@@ -431,7 +469,9 @@ impl Task<'_> {
                 history.push(json!({"action":"wait"}));
             }
             step["status"] = json!("pass");
-            d.progress(report)?;
+            if self.checks.is_none() {
+                d.progress(report)?;
+            }
         }
         bail!("step_limit")
     }

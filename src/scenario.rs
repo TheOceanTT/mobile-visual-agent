@@ -225,64 +225,15 @@ impl ScenarioRun<'_> {
             }
             verify_target(&initial, &current)?;
             let mut watch = Watch::new(&before, rect);
-            if watched {
-                step["live"] = json!([]);
-            }
-            self.driver.checkpoint().await?;
-            step["receipt"] = json!("unknown");
-            if let Some(live) = &self.driver.live
-                && watched
-            {
-                step["source"] = json!("video-stream");
-                let mut cursor = live.seq();
-                let collect = async {
-                    let mut start = None;
-                    loop {
-                        let frame = live.after(cursor).await?;
-                        cursor = frame.seq;
-                        let elapsed = frame.received - *start.get_or_insert(frame.received);
-                        watch.receive_image(&frame.pixels, frame.received, step, self.evidence)?;
-                        let item = step["live"].as_array_mut().unwrap().last_mut().unwrap();
-                        item["sourceSeq"] = json!(frame.seq);
-                        item["keyframe"] = json!(frame.key);
-                        publish(step)?;
-                        if elapsed >= 2600 {
-                            break;
-                        }
-                    }
-                    Ok::<_, anyhow::Error>(())
-                };
-                // 即便设备的点击回执很慢，观察窗口也必须从派发时开始。
-                let dispatch = async {
-                    self.driver.tap(&current).await?;
-                    Ok::<_, anyhow::Error>(live.seq())
-                };
-                let (action, observations) = tokio::join!(dispatch, collect);
-                step["ackSourceSeq"] = json!(action?);
-                step["receipt"] = json!("acknowledged");
-                observations?;
-            } else if watched && self.driver.batch {
-                step["source"] = json!("runner-batch");
-                self.driver
-                    .stream(Some(current.get("ref")), |bytes, t| {
-                        watch.receive(bytes, t, step, self.evidence)?;
-                        publish(step)
-                    })
-                    .await?;
-            } else {
-                self.driver.tap(&current).await?;
-            }
-            step["receipt"] = json!("acknowledged");
-            if watched && self.driver.live.is_none() && !self.driver.batch {
-                step["source"] = json!("screenshots");
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_millis(2600) {
-                    let bytes = self.driver.capture().await?;
-                    watch.receive(&bytes, now(), step, self.evidence)?;
-                    publish(step)?;
-                    sleep(Duration::from_millis(30)).await;
-                }
-            }
+            dispatch(
+                self.driver,
+                &current,
+                step,
+                watched.then_some(&mut watch),
+                self.evidence,
+                publish,
+            )
+            .await?;
             if !self.expect(spec).await? {
                 return Ok(false);
             }
@@ -326,4 +277,74 @@ impl ScenarioRun<'_> {
         }
         Ok("pass")
     }
+}
+
+pub async fn dispatch(
+    driver: &mut Driver,
+    current: &Node,
+    step: &mut Value,
+    watch: Option<&mut Watch<'_>>,
+    evidence: Option<&Path>,
+    publish: &mut impl FnMut(&Value) -> Result<()>,
+) -> Result<()> {
+    driver.checkpoint().await?;
+    step["receipt"] = json!("unknown");
+    let Some(watch) = watch else {
+        driver.tap(current).await?;
+        step["receipt"] = json!("acknowledged");
+        return Ok(());
+    };
+    step["live"] = json!([]);
+    if let Some(live) = &driver.live {
+        step["source"] = json!("video-stream");
+        let mut cursor = live.seq();
+        let collect = async {
+            let mut start = None;
+            loop {
+                let frame = live.after(cursor).await?;
+                cursor = frame.seq;
+                let elapsed = frame.received - *start.get_or_insert(frame.received);
+                watch.receive_image(&frame.pixels, frame.received, step, evidence)?;
+                let item = step["live"].as_array_mut().unwrap().last_mut().unwrap();
+                item["sourceSeq"] = json!(frame.seq);
+                item["keyframe"] = json!(frame.key);
+                publish(step)?;
+                if elapsed >= 2600 {
+                    break;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        // 即便设备的点击回执很慢，观察窗口也必须从派发时开始。
+        let dispatch = async {
+            driver.tap(current).await?;
+            Ok::<_, anyhow::Error>(live.seq())
+        };
+        let (action, observations) = tokio::join!(dispatch, collect);
+        step["ackSourceSeq"] = json!(action?);
+        step["receipt"] = json!("acknowledged");
+        observations?;
+    } else if driver.batch {
+        step["source"] = json!("runner-batch");
+        driver
+            .stream(Some(current.get("ref")), |bytes, t| {
+                watch.receive(bytes, t, step, evidence)?;
+                publish(step)
+            })
+            .await?;
+    } else {
+        driver.tap(current).await?;
+    }
+    step["receipt"] = json!("acknowledged");
+    if driver.live.is_none() && !driver.batch {
+        step["source"] = json!("screenshots");
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(2600) {
+            let bytes = driver.capture().await?;
+            watch.receive(&bytes, now(), step, evidence)?;
+            publish(step)?;
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+    Ok(())
 }

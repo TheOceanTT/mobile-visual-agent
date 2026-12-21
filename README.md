@@ -4,7 +4,7 @@
 
 Run a task from your computer to tap controls, read text and navigate back on a test device. For repeatable checks, run a scenario that catches brief UI reversals even when the last frame looks right. No changes to the app are required.
 
-[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Live video](#live-video) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
+[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Live video](#live-video) · [Run a suite](#test-suites) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
 
 ## Quick start
 
@@ -113,6 +113,31 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 `--allow-ui` shares the task, candidate controls, selection state and action history with the host or model. Full screenshots require `--allow-screen` in model mode and an image-capable model. Use authorized test data and a trusted service.
 
 While the AI decides, the runner samples tappable regions. It refuses an outdated tap if the target changed, even if it later looked the same. Tasks allow 16 turns, 45 seconds per decision and 120 seconds overall. The [task guide](TASKS.md) covers the host protocol and local grammar in Chinese.
+
+## Test suites
+
+Use the [Excel workbook](examples/suite.xlsx), [CSV file](examples/suite.csv) or [Markdown table](examples/suite.md). Each row is one case. The first three fields are required. These examples start on the Simplified Chinese iOS Settings home screen.
+
+| 用例编号 | 测试目标 | 预期结果 | 视觉检查 | 恢复步骤 |
+| --- | --- | --- | --- | --- |
+| TC001 | 打开通用 | 显示关于本机 | 无回退 |  |
+| TC002 | 打开通用，进入关于本机，读取 iOS 版本 | BackButton | 无异常弹窗 | 返回两次 |
+| TC003 | 确认通用 | 通用 | 无 |  |
+
+Run these from the project root. The first command validates all rows offline. The second runs the suite on the selected device. Open the starting page first.
+
+```sh
+./target/release/mobile-visual-agent test examples/suite.xlsx --check
+./target/release/mobile-visual-agent test examples/suite.xlsx \
+  --device "$DEVICE" --app com.apple.Preferences --evidence
+```
+
+- **Device**. The default uses Argent screenshots. Add `--live` for local Argent streaming. T3 users should add `--panel "$PANEL"` and optionally `--stream-url`. Exported `DEVICE` and `APP` can replace the corresponding flags.
+- **Goals**. The default parser accepts Chinese commands such as 打开, 点击, 读取, 确认 and 返回. For free-form tasks, [configure a model](#natural-language-tasks), use `--planner model` for both validation and execution, and pass `--allow-ui` at execution. Full screens require `--allow-screen`.
+- **Expectations**. Use a visible label, control ID, `显示关于本机` (About is visible), or `选中:浏览` (Browse is selected). The runtime checks the final controls independently. English headers are `id,task,expect,visual,reset`. Use the first worksheet, UTF-8 CSV or a Markdown table with outer pipes.
+- **Visual checks**. `reversion` checks each tapped region for a return to its earlier appearance. It cannot detect every flicker. `white` flags a frame if at least 98% of pixels have all RGB channels at or above 245. Light pages can trigger false positives. Both checks return `review` for insufficient samples. `no-alert` relies on alerts reported when reading the UI tree. Leave blank or use `none` for no additional check.
+- **Recovery**. One device and optional stream serve the whole suite. After each case the runtime compares visible controls and selection with the starting page. If they differ, it runs the local reset commands, or tries up to eight Back actions when reset is blank. Each case has 120 seconds and recovery has 60 seconds. This does not roll back data. Dynamic labels can prevent a match.
+- **Results**. The next case runs after a failed assertion if recovery succeeds. Failed recovery, an unknown action receipt or a device error stops execution and marks remaining rows `skipped`. The CLI prints counts and paths to `report.html` and `report.json`. Use `--evidence` to save the target crop from a failed visual sample. Keep sensitive data out of case IDs.
 
 ## E2E tests
 

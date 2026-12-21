@@ -137,6 +137,8 @@ pub struct Watch<'a> {
     rect: Rect,
     origin: Option<i64>,
     frames: Vec<Frame>,
+    pub check_white: bool,
+    first_white: Option<usize>,
 }
 impl<'a> Watch<'a> {
     pub fn new(before: &'a RgbaImage, rect: Rect) -> Self {
@@ -145,6 +147,8 @@ impl<'a> Watch<'a> {
             rect,
             origin: None,
             frames: vec![],
+            check_white: false,
+            first_white: None,
         }
     }
     pub fn receive(
@@ -169,6 +173,15 @@ impl<'a> Watch<'a> {
         let decoded = now() - origin;
         let delta = difference(self.before, &patch)?;
         let seq = self.frames.len() + 1;
+        if self.check_white && self.first_white.is_none() {
+            let white = img
+                .pixels()
+                .filter(|p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245)
+                .count();
+            if white as f64 >= img.width() as f64 * img.height() as f64 * 0.98 {
+                self.first_white = Some(seq);
+            }
+        }
         let digest = hash(&patch);
         let mut entry = json!({"seq":seq,"ms":ms,"decodedMs":decoded,"delta":delta,"hash":digest});
         if let Some(dir) = evidence
@@ -190,7 +203,25 @@ impl<'a> Watch<'a> {
         });
         Ok(())
     }
+    pub fn failure_crop(&self, seq: usize) -> Result<Vec<u8>> {
+        png(&self.frames[seq - 1].patch)
+    }
     pub fn finish(&self, after: &RgbaImage) -> Result<Value> {
+        if self.check_white {
+            if let Some(i) = self.first_white {
+                return Ok(json!({"status":"fail","reason":"white_screen","firstDifference":i}));
+            }
+            if self.frames.last().is_none_or(|f| f.ms < WINDOW) {
+                return Ok(review("short_stream"));
+            }
+            if self.frames.windows(2).any(|f| {
+                f[1].ms <= f[0].ms || f[1].ms - f[0].ms > GAP || f[1].decoded - f[0].decoded > GAP
+            }) || self.frames.iter().any(|f| f.decoded - f.ms > GAP)
+            {
+                return Ok(review("sampling_gap"));
+            }
+            return Ok(json!({"status":"pass","windowMs":WINDOW}));
+        }
         let sep = difference(self.before, after)?;
         if sep < 0.02 {
             return Ok(review("visual_unconfirmed"));

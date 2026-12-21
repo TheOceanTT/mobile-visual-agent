@@ -3,6 +3,7 @@ mod live;
 mod matrix;
 mod planner;
 mod scenario;
+mod suite;
 mod task;
 mod visual;
 
@@ -32,6 +33,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Run an Excel, CSV or Markdown test suite on one device
+    Test(suite::Args),
     Validate {
         #[arg(long)]
         case: PathBuf,
@@ -52,8 +55,10 @@ enum Action {
     #[command(hide = true)]
     CheckInput,
 }
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Options {
+    #[arg(skip)]
+    suite: Option<suite::Suite>,
     #[arg(long)]
     device: String,
     #[arg(long)]
@@ -192,6 +197,7 @@ async fn library() -> Result<u8> {
         } else {
             let input = &v["input"];
             task::Task {
+                checks: None,
                 app: text(input, "app"),
                 task: text(input, "task"),
                 expect: input["expect"].as_str(),
@@ -216,7 +222,7 @@ async fn library() -> Result<u8> {
 impl Options {
     fn validate(&mut self, background: bool) -> Result<Option<Scenario>> {
         ensure!(!self.device.is_empty(), "invalid_run");
-        if self.task.is_some() {
+        if self.task.is_some() || self.suite.is_some() {
             ensure!(
                 !background
                     && self.app.is_some()
@@ -225,14 +231,19 @@ impl Options {
                     && !self.labels
                     && self.file.is_none()
                     && !self.video
-                    && !self.evidence
+                    && (!self.evidence || self.suite.is_some())
                     && !self.allow_crops,
                 "task_requires_run_and_app"
             );
             let p = self.planner.get_or_insert("local".to_owned());
             ensure!(p == "local" || self.allow_ui, "ui_permission_required");
             ensure!(!self.allow_screen || p == "model", "screen_requires_model");
-            self.mode = "task".into();
+            self.mode = if self.suite.is_some() {
+                "suite"
+            } else {
+                "task"
+            }
+            .into();
         } else {
             ensure!(
                 self.planner.is_none()
@@ -249,12 +260,12 @@ impl Options {
         );
         match self.mode.as_str() {
             "inspect" => ensure!(!background && self.app.is_some(), "inspect_requires_app"),
-            "task" => {}
+            "task" | "suite" => {}
             _ => ensure!(self.app.is_none() && !self.labels, "app_is_defined_in_case"),
         }
         if self.live || self.stream_url.is_some() {
             ensure!(
-                matches!(self.mode.as_str(), "task" | "agent" | "hybrid"),
+                matches!(self.mode.as_str(), "task" | "agent" | "hybrid" | "suite"),
                 "stream_requires_task_or_case"
             );
         }
@@ -326,7 +337,9 @@ impl Options {
                 if let Some(url) = source {
                     d.live = Some(live::Live::start(&url).await?);
                 }
-                if let Some(s) = case {
+                if let Some(suite) = &self.suite {
+                    suite.execute(self, d, dir, report).await?;
+                } else if let Some(s) = case {
                     let planner = if self.mode == "agent" {
                         Planner::Model
                     } else {
@@ -352,6 +365,7 @@ impl Options {
                     };
                     report["planner"] = json!(self.planner);
                     let t = task::Task {
+                        checks: None,
                         app: self.app.as_deref().unwrap(),
                         task: self.task.as_deref().unwrap(),
                         expect: self.expect.as_deref(),
@@ -412,6 +426,9 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         "driver": if opts.panel.is_some() {"panel"} else {"argent"},
         "started": stamp(), "steps": [], "released": false
     });
+    if let Some(s) = &opts.suite {
+        s.initialize(&mut report);
+    }
     if worker.is_none() {
         prepare(&dir)?;
         save(&dir, &report)?;
@@ -449,7 +466,7 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         let outcome = tokio::select! {
             biased;
             stop = stop_requested(&dir) => stop.and_then(|_| Err(anyhow::anyhow!("stop_requested"))),
-            res = timeout(Duration::from_secs(120), opts.execute(&mut d, case.as_ref(), &dir, &mut report)) => {
+            res = timeout(Duration::from_secs(opts.suite.as_ref().map_or(120, |s| s.timeout_secs())), opts.execute(&mut d, case.as_ref(), &dir, &mut report)) => {
                 res.context("run_timeout").and_then(|r| r)
             }
         };
@@ -473,8 +490,15 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         error(&mut report, e);
     }
     report["finished"] = json!(stamp());
+    if opts.suite.is_some() {
+        suite::finish(&dir, &mut report)?;
+    }
     save(&dir, &report)?;
     let mut out = json!({"id":id,"status":report["status"],"file":dir.join("report.json")});
+    if opts.suite.is_some() {
+        out["html"] = json!(dir.join("report.html"));
+        out["summary"] = report["summary"].clone();
+    }
     if let Some(r) = report.get("reason") {
         out["reason"] = r.clone();
     }
@@ -500,6 +524,7 @@ async fn entry() -> Result<u8> {
         Err(_) => bail!("invalid_command"),
     };
     match cli.command {
+        Action::Test(args) => return suite::start(args).await,
         Action::Validate { case } => {
             let s = Scenario::parse(read_json(&case)?)?;
             println!("{}", json!({"valid":true,"steps":s.steps.len()}));
