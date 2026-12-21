@@ -80,12 +80,12 @@ pub fn finish(dir: &Path, report: &mut Value) -> Result<()> {
         let recovery = &row["recovery"];
         write!(
             body,
-            "<tr><td>{}</td><td class='{outcome}'>{outcome}</td><td>{} {}</td><td>{} {}</td><td>{}</td><td>{evidence}</td></tr>",
+            "<tr><td data-label='Case'>{}</td><td data-label='Result'><span class='tag {outcome}'>{outcome}</span></td>\
+             <td data-label='Check / reason'>{}</td><td data-label='Recovery'>{}</td>\
+             <td data-label='Duration'>{}</td><td data-label='Evidence'>{evidence}</td></tr>",
             escape(text(row, "id")),
-            escape(text(row, "visual")),
-            escape(text(row, "reason")),
-            escape(text(recovery, "status")),
-            escape(text(recovery, "reason")),
+            escape(format!("{} {}", text(row, "visual"), text(row, "reason")).trim()),
+            escape(format!("{} {}", text(recovery, "status"), text(recovery, "reason")).trim()),
             row["durationMs"]
                 .as_u64()
                 .map_or("—".into(), |t| format!("{t} ms"))
@@ -94,10 +94,22 @@ pub fn finish(dir: &Path, report: &mut Value) -> Result<()> {
     let cards = [
         "total", "pass", "fail", "review", "error", "stopped", "skipped",
     ]
-    .map(|k| format!("<div class='{k}'><b>{}</b>{k}</div>", counts[k]))
+    .map(|k| {
+        let tone = if counts[k] == 0 { "" } else { k };
+        format!(
+            "<div class='{tone}'><small>{k}</small><strong>{}</strong></div>",
+            counts[k]
+        )
+    })
     .join("");
     let html = format!(
         include_str!("report.html"),
+        styles = concat!(
+            include_str!("../ui/base.css"),
+            include_str!("../ui/report.css"),
+            include_str!("report.css")
+        ),
+        mark = include_str!("../ui/mark.svg"),
         status = status,
         started = text(report, "started"),
         reason = escape(&reason),

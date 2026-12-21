@@ -1,0 +1,62 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f5f7fa, #0b111b);
+  --panel: light-dark(#fff, #131c29);
+  --wash: light-dark(#edf2f6, #1b2736);
+  --ink: light-dark(#152334, #f0f5fa);
+  --dim: light-dark(#56687c, #a0b2c7);
+  --line: light-dark(#dce4ec, #2b394b);
+  --teal: light-dark(#006e60, #67e6c4);
+  --blue: light-dark(#2a5bb4, #89bbff);
+  --amber: light-dark(#955500, #ffca7d);
+  --red: light-dark(#b83432, #ff978e);
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --round: 16px;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--page);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, p, figure { margin: 0 }
+h1 { font-size: clamp(23px, 3vw, 30px); letter-spacing: -.035em; line-height: 1.3 }
+h2 { font-size: 15px; line-height: 1.5; font-weight: 650 }
+small, .muted, footer { font-size: 12px; color: var(--dim) }
+.row, .section, .brand, .heading, header { display: flex; align-items: center; gap: 12px }
+.section, .heading, header { justify-content: space-between; flex-wrap: wrap }
+.brand { gap: 10px; font-weight: 680; font-size: 16px; letter-spacing: -.45px; white-space: nowrap }
+.mark { color: var(--teal); flex: none }
+.mono, time, kbd { font: 12px/1.5 var(--mono) }
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  font-weight: 600;
+  border-radius: 20px;
+  color: var(--tone, var(--dim));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  white-space: nowrap;
+}
+.tag::before, .dot { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none }
+.pass { --tone: var(--teal) }
+.error, .fail { --tone: var(--red) }
+.review, .stopped { --tone: var(--amber) }
+button, textarea { font: inherit; color: inherit; padding: 0; background: none; border: 0 }
+a, .link { color: var(--teal); font-weight: 600; text-underline-offset: 3px }
+button, summary, input[type=range] { cursor: pointer }
+button:disabled { cursor: default; opacity: .47 }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px }
+::selection { background: color-mix(in srgb, var(--teal) 24%, transparent) }
+@media (max-width: 520px) {
+  .brand { font-size: 15px; gap: 8px }
+  .mark { width: 23px; height: 23px }
+  .section, .heading, header { gap: 8px }
+}

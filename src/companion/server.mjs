@@ -3,7 +3,14 @@ import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 
-const html = await readFile(new URL('./index.html', import.meta.url))
+// 启动时拼成单页，客户端只需请求页面和带会话密钥的控制接口。
+const asset = path => readFile(new URL(path, import.meta.url), 'utf8')
+const [template, base, styles, mark, script] = await Promise.all([
+  'index.html', '../ui/base.css', 'companion.css', '../ui/mark.svg', 'companion.mjs'
+].map(asset))
+const html = template.replace('<!--STYLE-->', () => base + styles)
+  .replace('<!--MARK-->', () => mark)
+  .replace('<!--SCRIPT-->', () => script)
 const token = randomBytes(32).toString('hex')
 const clients = new Map()
 let seq = 0

@@ -58,6 +58,8 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
         "status",
         "mode",
         "started",
+        "finished",
+        "interventions",
         "reason",
         "durationMs",
         "samples",
@@ -72,10 +74,29 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|step|{
-                let process=&step["process"];
-                let anomaly=process["firstDifference"].as_u64().and_then(|i|i.checked_sub(1)).map(|i|&step["live"][i as usize]["ms"]);
-                json!({"action":step["action"],"status":step["status"], "reason":step["reason"].as_str().or(process["reason"].as_str()),"frames":step["live"].as_array().map(Vec::len),"anomalyMs":anomaly})
+            .map(|step| {
+                let process = &step["process"];
+                let live = &step["live"];
+                let frame_ms = |seq: &Value| {
+                    let index = seq.as_u64()?.checked_sub(1)?;
+                    live[index as usize]["ms"].as_u64()
+                };
+                // 页面只需时间与判定，避免把原始控件或整帧数据带入报告。
+                let timeline: Vec<_> = process["samples"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|sample| {
+                        let ms = frame_ms(&sample["seq"])?;
+                        Some(json!({"ms": ms, "state": sample["state"]}))
+                    })
+                    .collect();
+                json!({
+                    "action":step["action"], "status":step["status"],
+                    "reason":step["reason"].as_str().or(process["reason"].as_str()),
+                    "frames":live.as_array().map(Vec::len),
+                    "anomalyMs":frame_ms(&process["firstDifference"]), "timeline":timeline
+                })
             })
             .collect(),
     );
@@ -97,9 +118,17 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
     }
     let tmp = dir.join("report.html.tmp");
     let mut out = BufWriter::new(File::create(&tmp)?);
-    let (head, tail) = include_str!("report.html")
-        .split_once("<!--DATA-->")
-        .unwrap();
+    let template = format!(
+        include_str!("report.html"),
+        styles = concat!(
+            include_str!("../ui/base.css"),
+            include_str!("../ui/report.css"),
+            include_str!("report.css")
+        ),
+        mark = include_str!("../ui/mark.svg"),
+        script = include_str!("report.js"),
+    );
+    let (head, tail) = template.split_once("<!--DATA-->").unwrap();
     out.write_all(head.as_bytes())?;
     let payload = serde_json::to_string(&data)?.replace('<', "\\u003c");
     write!(

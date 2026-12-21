@@ -130,6 +130,8 @@ The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](../index.mjs) u
 | Streaming and visual analysis | [`live.rs`](../src/live.rs) · [`visual.rs`](../src/visual.rs) · [`observe/mod.rs`](../src/observe/mod.rs) |
 | Device selection and transport | [`device.rs`](../src/device.rs) · [`driver/mod.rs`](../src/driver/mod.rs) · [`driver/bridge.mjs`](../src/driver/bridge.mjs) · [`driver/drivers.mjs`](../src/driver/drivers.mjs) |
 | Suites and scheduling | [`suite/mod.rs`](../src/suite/mod.rs) · [`matrix.rs`](../src/matrix.rs) |
+| Companion and shared styles | [`companion/`](../src/companion/) · [`ui/`](../src/ui/) |
+| Run and suite pages | [`report/report.html`](../src/report/report.html) · [`suite/report.html`](../src/suite/report.html) |
 | Reports and Node.js API | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
 Rust decodes and compares sampled frames locally. For device operations, the Node.js adapter exchanges UI trees, images and actions with Rust over standard I/O and connects to Argent or the T3 Device panel. Help, scenario validation and Rust unit tests run without npm dependencies.

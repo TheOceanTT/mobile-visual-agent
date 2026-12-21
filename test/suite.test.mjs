@@ -61,6 +61,8 @@ test('CSV 断言失败后恢复，继续执行下一行，报告转义文本', a
   assert.equal(f.state.taps, 2)
   assert.equal(out.summary.fail, 1)
   const html = await readFile(out.html, 'utf8')
+  assert.match(html, /data-label='Case'>&lt;script&gt;<\/td>/)
+  assert.match(html, /class='tag fail'>fail<\/span>/)
   assert.ok(html.includes('&lt;script&gt;') && !html.includes('<script>'))
 })
 

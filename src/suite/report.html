@@ -1,32 +1,27 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>Mobile Visual Agent · {status}</title>
-<style>
-body {{font:15px/1.55 system-ui;color:#142c39;background:#f5f7fa;max-width:1100px;margin:5vh auto;padding:0 24px}}
-small {{color:#526570}}
-section {{display:flex;gap:32px;flex-wrap:wrap;margin:26px 0}}
-b {{font-size:29px;display:block}}
-table {{background:white;border-collapse:collapse;width:100%;text-align:left}}
-th,td {{padding:13px;border-bottom:1px solid #d9e2e7;vertical-align:top}}
-th {{color:#566b75}}
-.pass {{color:#007354}}
-.error,.fail,.stopped {{color:#b32e2b}}
-.review {{color:#995800}}
-summary,a {{cursor:pointer;color:#1564b1}}
-article {{overflow:auto}}
-li {{margin-bottom:6px}}
-</style>
-<small>MOBILE VISUAL AGENT · {started}</small>
-<h1>Test suite · {status}</h1>
-<p>{reason}</p>
-<section>{cards}</section>
-<article>
-<table>
-<thead><tr><th>Case</th><th>Result</th><th>Check / reason</th><th>Recovery</th><th>Duration</th><th>Evidence</th></tr></thead>
-<tbody>{body}</tbody>
-</table>
+<style>{styles}</style>
+</head>
+<body>
+<main>
+<header><div class="brand">{mark}Mobile Visual Agent</div><time>{started}</time></header>
+<section class="overview">
+  <div class="heading"><h1>Test suite</h1><span class="tag {status}">{status}</span></div>
+  <p class="mono">{reason}</p>
+</section>
+<section class="metrics" aria-label="Case totals">{cards}</section>
+<article class="panel">
+  <div class="section"><h2>Test cases</h2><a class="link" href="report.json">JSON report ↓</a></div>
+  <table>
+    <thead><tr><th>Case</th><th>Result</th><th>Check / reason</th><th>Recovery</th><th>Duration</th><th>Evidence</th></tr></thead>
+    <tbody>{body}</tbody>
+  </table>
 </article>
-<p><a href="report.json">JSON report</a></p>
+</main>
+</body>
 </html>

@@ -130,6 +130,8 @@ console.log(result.status)
 | 实时取帧与视觉分析 | [`live.rs`](../src/live.rs) · [`visual.rs`](../src/visual.rs) · [`observe/mod.rs`](../src/observe/mod.rs) |
 | 设备选择与通信 | [`device.rs`](../src/device.rs) · [`driver/mod.rs`](../src/driver/mod.rs) · [`driver/bridge.mjs`](../src/driver/bridge.mjs) · [`driver/drivers.mjs`](../src/driver/drivers.mjs) |
 | 测试集与多设备调度 | [`suite/mod.rs`](../src/suite/mod.rs) · [`matrix.rs`](../src/matrix.rs) |
+| 陪看与公共样式 | [`companion/`](../src/companion/) · [`ui/`](../src/ui/) |
+| 单次报告与测试集页面 | [`report/report.html`](../src/report/report.html) · [`suite/report.html`](../src/suite/report.html) |
 | 报告与 Node.js 接口 | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
 Rust 在本机解码和比对采样帧。连接设备时，Rust 通过标准输入输出与 Node.js 适配器交换控件树、画面和动作，由适配器对接 Argent 或 T3 Device 面板。查看帮助、校验用例和运行 Rust 单元测试无需安装 npm 依赖。
