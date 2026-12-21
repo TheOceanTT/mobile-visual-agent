@@ -123,6 +123,22 @@ test('inspect 后立即 run，各自用原会话释放同一台设备', async t 
   }
 })
 
+test('Android 自然语言任务按文字打开列表项，再点击 TextView 操作', async t => {
+  const { call, device, state } = await fixture(t)
+  state.devices = [{ platform: 'android', kind: 'device', state: 'device', serial: device }]
+  const text = { type: 'android.widget.TextView', role: 'StaticText' }
+  const taps = []
+  state.onTap = () => taps.push(state.tapArgs)
+  state.roots = () => [
+    [{ ...text, identifier: app + ':id/tvTitle', label: '示例值班号-beta' }],
+    [{ ...text, identifier: app + ':id/action', label: '查看原文',
+      frame: { x: 0.5, y: 0.5, width: 0.25, height: 0.25 } }],
+    [{ ...text, label: '原文详情', heading: true }]
+  ][state.taps]
+  await call('run', '--app', app, '--task', '打开示例值班号-beta，点击查看原文', '--expect', '原文详情')
+  assert.deepEqual(taps, [{ udid: device, x: 0.35, y: 0.35 }, { udid: device, x: 0.625, y: 0.625 }])
+})
+
 test('回放结束后释放 e2e-execute 占用的设备', async t => {
   const f = await fixture(t)
   const result = await f.call('run', '--device', f.device, '--mode', 'replay', '--file', f.path)

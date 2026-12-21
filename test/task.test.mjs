@@ -53,6 +53,20 @@ test('未识别的语句在启动和点击前拒绝，禁止歧义和危险操�
   assert.equal(f.taps.length, 0)
 })
 
+test('Android TextView 重名时拒绝点击，静态标题、禁用项和危险操作仍受限', async () => {
+  const f = fixture()
+  const text = { kind: 'android.widget.TextView', role: 'StaticText', frame, label: '详情' }
+  f.driver.tree = async () => ({ app, nodes: [text, { ...text, frame: { ...frame, y: 0.5 } }] })
+  await assert.rejects(runTask({ app, task: '打开详情' }, f), /ambiguous_selector/)
+  for (const fields of [{ heading: true }, { disabled: true }, { hittable: false }, { checked: false },
+    { label: '发送' }, { kind: 'XCUIElementTypeStaticText' }]) {
+    const node = { ...text, ...fields }
+    f.driver.tree = async () => ({ app, nodes: [node] })
+    await assert.rejects(runTask({ app, task: '点击' + node.label }, f), /target_not_found/)
+  }
+  assert.equal(f.taps.length, 0)
+})
+
 test('仅接受本轮有效的控件编号，拒绝坐标、额外参数和提前结束', async () => {
   for (const response of [{ action: 'tap', x: 3, y: 4 }, { action: 'tap', ref: 2 },
     { action: 'tap', ref: 1, command: 'unsafe' }, { action: 'done', ref: 1 }]) {

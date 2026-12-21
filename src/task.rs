@@ -65,7 +65,12 @@ async fn page(driver: &mut Driver, app: &str) -> Result<Page> {
                     "button" | "tab" | "menuitem"
                 )
             });
-        let tappable = (button || back)
+        // Argent 不透传 Android 的 clickable，列表行可能由文字所在的父容器响应点击。
+        let android_text = kind == "android.widget.TextView"
+            && role == "StaticText"
+            && !label.is_empty()
+            && n.get("heading") != true;
+        let tappable = (button || back || android_text)
             && n.usable()
             && !n.fields.contains_key("checked")
             && !TOGGLE.is_match(&format!("{kind} {role}"))
