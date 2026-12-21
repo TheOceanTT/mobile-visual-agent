@@ -5,7 +5,7 @@
   "type": "module",
   "exports": "./index.mjs",
   "engines": { "node": "^22.18.0 || >=23.8.0" },
-  "scripts": { "test": "node --test", "agent": "node cli.mjs" },
+  "scripts": { "test": "node --test \"test/**/*.test.mjs\"", "agent": "node cli.mjs" },
   "dependencies": {
     "@swmansion/argent": "0.38.0",
     "pngjs": "7.0.0"

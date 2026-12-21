@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 import { PNG } from 'pngjs'
-import { runnerBurst } from '../src/frames.mjs'
+import { runnerBurst } from '../src/driver/frames.mjs'
 
 function screen(color) {
   const png = new PNG({ width: 32, height: 48 })

@@ -3,7 +3,9 @@ mod inference;
 mod recording;
 mod temporal;
 
-use crate::{Options, driver::Driver, live::Live, planner::VisionModel, save, visual::Rect};
+use crate::{
+    Options, driver::Driver, live::Live, planner::VisionModel, report::save, visual::Rect,
+};
 use anyhow::{Context, Result, ensure};
 use inference::Scheduler;
 use serde_json::{Value, json};
@@ -19,6 +21,10 @@ pub struct Args {
     /// Discover a live device stream using local Argent
     #[arg(long, conflicts_with = "stream_url")]
     live: bool,
+    /// Show a private local live viewer and wait for Start
+    #[arg(long)]
+    companion: bool,
+
     #[arg(long, requires = "live")]
     device: Option<String>,
     /// Read loopback MJPEG or H.264 directly, without a device driver
@@ -81,9 +87,10 @@ pub async fn start(args: Args) -> Result<u8> {
         region: Some(args.region),
         seconds: args.seconds,
     };
-    crate::run(
+    crate::runner::run(
         Options {
             mode: "observe".into(),
+            companion: args.companion,
             device,
             stream_url: args.stream_url,
             evidence: args.evidence,
@@ -114,16 +121,16 @@ impl Settings {
         driver: Option<&mut Driver>,
         report: &mut Value,
     ) -> Result<()> {
-        let on_change = crate::is_physical_ios(&report["capabilities"]);
+        let on_change = crate::runner::is_physical_ios(&report["capabilities"]);
         let url = match &opts.stream_url {
             Some(url) => url.clone(),
             None => {
                 let driver = driver.as_deref().context("driver_required")?;
                 let mut seconds = 30;
                 if on_change {
-                    seconds += crate::IPHONE_STREAM_START_SECS;
+                    seconds += crate::runner::IPHONE_STREAM_START_SECS;
                     if opts.app.is_some() {
-                        seconds += crate::IPHONE_RUNNER_START_SECS;
+                        seconds += crate::runner::IPHONE_RUNNER_START_SECS;
                     }
                 }
                 let url = timeout(Duration::from_secs(seconds), async {
@@ -140,14 +147,25 @@ impl Settings {
                 url.as_str().context("invalid_stream_url")?.to_owned()
             }
         };
-        let live = Live::start(&url, on_change).await?;
+        let mut live = Live::start(&url, on_change).await?;
+        if opts.companion {
+            let panel = crate::companion::Companion::start(live.gate.clone(), dir, false).await?;
+            timeout(Duration::from_secs(120), panel.control.wait())
+                .await
+                .context("companion_start_timeout")??;
+            panel.control.phase("locating");
+            live.companion = Some(panel);
+        }
         let (mut live, region) = match self.region {
             Some(region) => (live, region),
             None => {
                 crate::ask::prepare(&self.model, &self.task, live, driver, opts, report).await?
             }
         };
-        let first = if opts.natural {
+        if let Some(c) = live.control() {
+            c.show("observing", "observe", None, Some(region));
+        }
+        let first = if opts.natural || opts.companion {
             live.next(None).await?
         } else {
             live.after(0).await?
@@ -183,9 +201,10 @@ impl Settings {
         } else {
             eprintln!("Observing {}s  {id}", self.seconds);
         }
-        let mut history = opts.natural.then(|| history::History::start(&tracker.last));
+        let mut history = (opts.natural || opts.companion)
+            .then(|| history::History::start(&tracker.last, live.control(), opts.natural));
         let mut replay = None;
-        if opts.natural {
+        if history.is_some() {
             report["replays"] = json!([]);
         }
         let capture = async {
@@ -195,6 +214,10 @@ impl Settings {
                     _ = sleep_until(deadline.into()) => break,
                     result = scheduler.receive(&samples,report), if scheduler.busy() => {
                         result?;
+                        if let Some(c) = live.control() && let Some(answer) = report["replays"].as_array()
+                            .and_then(|v| v.last()).and_then(|r| r["answer"].as_str()) {
+                            c.answer(answer);
+                        }
                         save(dir,report)?;
                     },
                     next = live.after(tracker.last.sample.seq) => {

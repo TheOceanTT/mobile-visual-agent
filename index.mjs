@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { binary } from './cli.mjs'
-import { serve } from './src/bridge.mjs'
+import { serve } from './src/driver/bridge.mjs'
 
-export { argent, panel } from './src/drivers.mjs'
-export { modelPlanner, vision } from './src/model.mjs'
+export { argent, panel } from './src/driver/drivers.mjs'
+export { modelPlanner, vision } from './src/task/model.mjs'
 
 export function validateScenario(input) {
   const result = spawnSync(binary, ['check-input'], { input: JSON.stringify(input), encoding: 'utf8' })

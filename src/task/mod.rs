@@ -1,18 +1,24 @@
+mod commands;
+mod decision;
 use crate::{
+    action::{
+        Action, Execution,
+        tracking::{Baselines, Tracked, Tracking},
+    },
     driver::{Driver, Node, text},
     planner::{Planner, Proposal, decide},
     suite::{Checks, Visual},
     visual::{Watch, decode, hash, png},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use commands::validate_commands;
+use commands::{local, parse};
+use decision::validate;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, sleep};
 
-static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new("(?i)密码|验证码|口令|密钥|助记词|passcode|password|secret|one.time.code").unwrap()
-});
 static RISK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("(?i)删除|抹掉|重置|移除|付款|购买|支付|订阅|发送|发布|提交|安装|授予|允许|退出登录|注销|确认订单|呼叫|转账|共享|分享|delete|erase|reset|remove|purchase|pay|subscribe|send|post|submit|install|allow|sign.?out|transfer|share|call").unwrap()
 });
@@ -26,6 +32,16 @@ struct Page {
     nodes: Vec<Node>,
     items: Vec<Value>,
 }
+impl Page {
+    fn same_layout(&self, other: &Self) -> bool {
+        self.items == other.items
+            && self
+                .nodes
+                .iter()
+                .zip(&other.nodes)
+                .all(|(left, right)| left.frame == right.frame)
+    }
+}
 fn value(n: &Node) -> String {
     match n.get("value") {
         Value::Null => String::new(),
@@ -36,17 +52,19 @@ fn value(n: &Node) -> String {
 async fn page(driver: &mut Driver, app: &str) -> Result<Page> {
     let mut p = Page::default();
     for n in driver.nodes(app).await? {
-        let label = n.label("label");
+        let input = n.input();
+        let label = if input { "" } else { n.label("label") };
         let id = n.label("identifier");
         let kind = n.label("kind");
         let role = n.label("role");
         let name = format!("{label} {id}");
         if name.trim().is_empty()
-            || ["hidden", "covered", "editable", "password"]
+            || ["hidden", "covered", "password"]
                 .iter()
                 .any(|k| n.get(k) == true)
-            || SENSITIVE.is_match(&name)
-            || HIDDEN.is_match(kind)
+            || n.sensitive()
+            || n.get("editable") == true && !input
+            || !input && HIDDEN.is_match(kind)
             || !n.frame.is_some_and(|r| r.valid())
         {
             continue;
@@ -70,14 +88,15 @@ async fn page(driver: &mut Driver, app: &str) -> Result<Page> {
             && role == "StaticText"
             && !label.is_empty()
             && n.get("heading") != true;
-        let tappable = (button || back || android_text)
-            && n.usable()
+        let safe = n.usable()
             && !n.fields.contains_key("checked")
             && !TOGGLE.is_match(&format!("{kind} {role}"))
             && !RISK.is_match(&name);
+        let tappable = safe && (button || back || android_text || input);
         p.items.push(json!({
             "ref": p.items.len() + 1, "label": label, "id": id, "kind": kind,
-            "selected": n.get("selected") == true, "hasValue": !value(&n).is_empty(),
+            "selected": n.get("selected") == true, "hasValue": !input && !value(&n).is_empty(),
+            "gesturable":safe && !input, "editable":input, "focused":input && n.get("focused")==true,
             "back": back, "tappable": tappable
         }));
         p.nodes.push(n);
@@ -103,7 +122,7 @@ async fn observe(driver: &mut Driver, app: &str, arm: bool) -> Result<Snapshot> 
                 .nodes
                 .iter()
                 .zip(&before.items)
-                .filter(|(_, item)| item["tappable"] == true)
+                .filter(|(_, item)| item["tappable"] == true || item["gesturable"] == true)
                 .filter_map(|(n, _)| n.frame)
                 .collect()
         });
@@ -119,7 +138,7 @@ async fn observe(driver: &mut Driver, app: &str, arm: bool) -> Result<Snapshot> 
     Ok(Snapshot { page, image, bytes })
 }
 impl Snapshot {
-    async fn fresh(&self, driver: &mut Driver, app: &str, index: usize) -> Result<Node> {
+    async fn fresh(&self, driver: &mut Driver, app: &str, index: usize) -> Result<Self> {
         let now = observe(driver, app, false).await?;
         ensure!(self.page.items == now.page.items, "stale_target");
         let old = &self.page.nodes[index];
@@ -135,7 +154,7 @@ impl Snapshot {
                 },
             "stale_target"
         );
-        Ok(new.clone())
+        Ok(now)
     }
 }
 
@@ -152,126 +171,7 @@ fn field(s: &str) -> (&str, &str) {
 fn key(s: &str) -> String {
     s.split_whitespace().collect::<String>().to_lowercase()
 }
-struct Local<'a> {
-    action: &'static str,
-    label: &'a str,
-}
-pub fn validate_commands(task: &str) -> Result<()> {
-    ensure!(parse(task)?.len() < 16, "step_limit");
-    Ok(())
-}
 
-fn parse(task: &str) -> Result<Vec<Local<'_>>> {
-    let mut steps = vec![];
-    for raw in task
-        .trim()
-        .trim_end_matches(['。', '！'])
-        .split(['，', ',', '；', ';', '。', '\n'])
-    {
-        let mut clause = raw.trim();
-        while let Some(t) = ["请", "帮我", "然后", "接着", "再", "最后", "并"]
-            .iter()
-            .find_map(|p| clause.strip_prefix(p))
-        {
-            clause = t.trim();
-        }
-        if matches!(
-            clause,
-            "返回" | "返回上一级" | "返回上一页" | "返回两次" | "返回2次"
-        ) {
-            for _ in 0..if clause.ends_with('次') { 2 } else { 1 } {
-                steps.push(Local {
-                    action: "back",
-                    label: "",
-                });
-            }
-            continue;
-        }
-        let (verb, name) = [
-            "点击",
-            "点按",
-            "打开",
-            "进入",
-            "切到",
-            "切换到",
-            "选择",
-            "读取",
-            "读出",
-            "查看",
-            "确认",
-            "检查",
-            "验证",
-        ]
-        .into_iter()
-        .find_map(|v| clause.strip_prefix(v).map(|s| (v, s)))
-        .context("unsupported_local_command")?;
-        let label = name.trim().trim_matches(['「', '」', '“', '”', '"']);
-        ensure!(!label.is_empty(), "empty_label");
-        let action = match verb {
-            "确认" | "检查" | "验证" => "assert",
-            "读取" | "读出" | "查看" => "read",
-            _ => "tap",
-        };
-        steps.push(Local { action, label });
-    }
-    Ok(steps)
-}
-fn local(cmd: Option<&Local>, items: &[Value]) -> Result<Value> {
-    let Some(c) = cmd else {
-        return Ok(json!({"action":"done","ref":1}));
-    };
-    let tap = matches!(c.action, "back" | "tap");
-    let mut targets: Vec<_> = items
-        .iter()
-        .filter(|v| {
-            if c.action == "back" {
-                v["back"] == true
-            } else {
-                v["label"] == c.label || v["id"] == c.label
-            }
-        })
-        .collect();
-    if c.action == "read" {
-        let rows: Vec<_> = items
-            .iter()
-            .filter(|v| {
-                let (k, val) = field(text(v, "label"));
-                key(k) == key(c.label) && (!val.is_empty() || v["hasValue"] == true)
-            })
-            .collect();
-        if !rows.is_empty() {
-            targets = rows;
-        }
-    }
-    if !tap && targets.iter().any(|v| v["hasValue"] == true) {
-        targets.retain(|v| v["hasValue"] == true);
-    }
-    if tap || targets.len() > 1 && targets.iter().any(|v| v["tappable"] == true) {
-        targets.retain(|v| v["tappable"] == true);
-    }
-    ensure!(!targets.is_empty(), "target_not_found");
-    ensure!(targets.len() == 1, "ambiguous_selector");
-    Ok(json!({"action":if tap{"tap"}else{c.action},"ref":targets[0]["ref"]}))
-}
-fn validate(v: &Value, items: &[Value]) -> Result<Option<usize>> {
-    let n = v.as_object().context("invalid_decision")?.len();
-    match v["action"].as_str() {
-        Some("stop" | "wait") if n == 1 => Ok(None),
-        Some("tap" | "read" | "done" | "assert") if n == 2 => {
-            let i = v["ref"]
-                .as_u64()
-                .filter(|&i| i > 0 && i <= items.len() as u64)
-                .context("invalid_decision")? as usize
-                - 1;
-            ensure!(
-                v["action"] != "tap" || items[i]["tappable"] == true,
-                "forbidden_target"
-            );
-            Ok(Some(i))
-        }
-        _ => bail!("invalid_decision"),
-    }
-}
 pub struct Task<'a> {
     pub app: &'a str,
     pub task: &'a str,
@@ -280,6 +180,7 @@ pub struct Task<'a> {
     pub screen: bool,
     pub open: bool,
     pub checks: Option<Checks<'a>>,
+    pub evidence: Option<&'a std::path::Path>,
 }
 impl Task<'_> {
     async fn choose(
@@ -313,7 +214,10 @@ impl Task<'_> {
                 let img = decode(bytes)?;
                 step["monitored"] = json!(step["monitored"].as_u64().unwrap() + 1);
                 for (i, node) in s.page.nodes.iter().enumerate() {
-                    if changed[i] || s.page.items[i]["tappable"] != true {
+                    if changed[i]
+                        || s.page.items[i]["tappable"] != true
+                            && s.page.items[i]["gesturable"] != true
+                    {
                         continue;
                     }
                     let r = node.frame.unwrap();
@@ -333,21 +237,33 @@ impl Task<'_> {
             step["monitored"] = json!(live.seq().saturating_sub(start));
         }
         let v = result?;
-        if v["action"] == "tap"
-            && let Some(i) = v["ref"].as_u64().and_then(|r| r.checked_sub(1))
+        if matches!(
+            text(&v, "action"),
+            "tap" | "longPress" | "swipe" | "scroll" | "type"
+        ) && let Some(i) = v["ref"].as_u64().and_then(|r| r.checked_sub(1))
             && changed.get(i as usize) == Some(&true)
         {
             bail!("stale_target")
         }
         Ok(v)
     }
-    async fn click(
+    async fn perform(
         &self,
-        d: &mut Driver,
+        mut exec: Execution<'_>,
         s: &Snapshot,
-        node: &Node,
-        step: &mut Value,
+        tracking: Option<&Tracking>,
+        bases: &mut Baselines,
     ) -> Result<()> {
+        if let Some(spec) = tracking {
+            Tracked {
+                spec,
+                app: self.app,
+            }
+            .run(&mut exec, bases, &s.image, &s.page.nodes, &mut |_| Ok(()))
+            .await?;
+            return Ok(());
+        }
+        let node = exec.current;
         if matches!(
             self.checks.and_then(|c| c.visual),
             Some(Visual::Reversion | Visual::White)
@@ -356,9 +272,10 @@ impl Task<'_> {
             let before = rect.crop(&s.image)?;
             let mut watch = Watch::new(&before, rect);
             watch.check_white = matches!(self.checks.and_then(|c| c.visual), Some(Visual::White));
-            crate::scenario::dispatch(d, node, step, Some(&mut watch), None, &mut |_| Ok(()))
+            exec.dispatch(Some(&mut watch), None, &mut |_| Ok(()))
                 .await?;
-            let after = d.image(None).await?;
+            let after = exec.driver.image(None).await?;
+            let step = &mut exec.step;
             step["process"] = watch.finish(&rect.crop(&after)?)?;
             if let Some(dir) = self.checks.and_then(|c| c.evidence)
                 && let Some(i) = step["process"]["firstDifference"].as_u64()
@@ -368,15 +285,25 @@ impl Task<'_> {
                 step["evidence"] = json!(name);
             }
         } else {
-            crate::scenario::dispatch(d, node, step, None, None, &mut |_| Ok(())).await?;
+            exec.dispatch(None, None, &mut |_| Ok(())).await?;
         }
+        if matches!(exec.action, Action::Type { .. }) {
+            exec.driver.nodes(self.app).await?;
+            return Ok(());
+        }
+        let d = exec.driver;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
             sleep(Duration::from_millis(200)).await;
             let after = page(d, self.app).await?;
-            if !after.items.is_empty() && after.items != s.page.items {
+            let changed = if matches!(exec.action, Action::Swipe { .. } | Action::Scroll { .. }) {
+                !after.same_layout(&s.page)
+            } else {
+                after.items != s.page.items
+            };
+            if !after.items.is_empty() && changed {
                 sleep(Duration::from_millis(300)).await;
-                if page(d, self.app).await?.items == after.items {
+                if page(d, self.app).await?.same_layout(&after) {
                     return Ok(());
                 }
             }
@@ -396,28 +323,37 @@ impl Task<'_> {
             None
         };
         let mut history: Vec<Value> = vec![];
+        let mut bases = Baselines::default();
+        let mut review = None;
         let mut readings = vec![];
         if self.open {
             d.checkpoint().await?;
             d.call("open", json!(self.app)).await?;
         }
         while history.len() < 16 {
-            let step = crate::begin_step(report);
+            if let Some(c) = d.control() {
+                c.show("locating", "", None, None);
+                c.wait().await?;
+            }
+            let step = crate::report::begin_step(report);
             let s = observe(d, self.app, true).await?;
             let items = &s.page.items;
             let decision = if let Some(cmds) = &cmds {
-                local(cmds.get(history.len()), items)?
+                local(cmds.get(history.len()), &s.page)?
             } else {
+                if let Some(c) = d.control() {
+                    c.phase("planning");
+                }
                 self.choose(d, &s, &history, step).await?
             };
-            let index = validate(&decision, items)?;
+            let validated = validate(&decision, items, self.task)?;
             let action = text(&decision, "action");
             step["action"] = json!(action);
             d.checkpoint().await?;
             if action == "stop" {
                 bail!("planner_stopped")
             }
-            if let Some(i) = index {
+            if let Some(i) = validated.index {
                 step["ref"] = json!(i + 1);
                 if action == "done" {
                     ensure!(
@@ -425,7 +361,16 @@ impl Task<'_> {
                         "no_task_progress"
                     );
                 }
-                let node = s.fresh(d, self.app, i).await?;
+                if let Some(c) = d.control() {
+                    if validated.operation.is_some() {
+                        c.preview(action, s.page.nodes[i].frame).await?;
+                    } else {
+                        c.show("checking", action, s.page.nodes[i].frame, None);
+                        c.wait().await?;
+                    }
+                }
+                let fresh = s.fresh(d, self.app, i).await?;
+                let node = &fresh.page.nodes[i];
                 let item = &items[i];
                 match action {
                     "done" => {
@@ -441,6 +386,10 @@ impl Task<'_> {
                         });
                         step["status"] = json!(if ok { "pass" } else { "fail" });
                         report["status"] = step["status"].clone();
+                        if ok && let Some(reason) = review {
+                            report["status"] = json!("review");
+                            report["reason"] = reason;
+                        }
                         if !ok {
                             report["reason"] = json!("expected_result_missing");
                         }
@@ -448,7 +397,7 @@ impl Task<'_> {
                     }
                     "read" => {
                         let (label, val) = field(text(item, "label"));
-                        let mut result = value(&node);
+                        let mut result = value(node);
                         if result.is_empty() {
                             result = if val.is_empty() {
                                 text(item, "label")
@@ -460,11 +409,33 @@ impl Task<'_> {
                         ensure!(!result.is_empty(), "no_readable_value");
                         readings.push(json!({"label":if label.is_empty(){text(item,"id")}else{label},"value":result}));
                     }
-                    "tap" => {
+                    _ if validated.operation.is_some() => {
                         if let Some(live) = &d.live {
                             live.gate.check(node.frame.unwrap())?;
                         }
-                        self.click(d, &s, &node, step).await?
+                        let exec = Execution {
+                            driver: d,
+                            current: node,
+                            action: validated.operation.unwrap(),
+                            step,
+                            evidence: self.checks.and_then(|c| c.evidence).or(self.evidence),
+                        };
+                        self.perform(exec, &fresh, validated.watch.as_ref(), &mut bases)
+                            .await?;
+                        if validated.watch.is_some() {
+                            let status = step["process"]["status"].clone();
+                            let reason = step["process"]["reason"].clone();
+                            if status == "fail" {
+                                step["status"] = status.clone();
+                                report["status"] = status;
+                                report["reason"] = reason;
+                                return Ok(readings);
+                            }
+                            if status == "review" {
+                                step["status"] = status;
+                                review = Some(reason)
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -473,7 +444,9 @@ impl Task<'_> {
                 sleep(Duration::from_millis(400)).await;
                 history.push(json!({"action":"wait"}));
             }
-            step["status"] = json!("pass");
+            if step["status"] != "review" {
+                step["status"] = json!("pass");
+            }
             if self.checks.is_none() {
                 d.progress(report)?;
             }

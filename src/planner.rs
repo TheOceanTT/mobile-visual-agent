@@ -8,7 +8,7 @@ use tokio::{
     time::{Duration, sleep, timeout},
 };
 
-const PROMPT: &str = include_str!("prompt.txt");
+const PROMPT: &str = include_str!("task/prompt.txt");
 
 pub enum Planner {
     Local,
@@ -154,6 +154,10 @@ pub async fn decide(
             // 观测线程负责逐帧检查，无需让推理任务轮询驱动。
             return tokio::select! {
                 e=live.failure()=>Err(e),
+                e=async { match live.control() {
+                    Some(c) => c.interruption().await,
+                    None => std::future::pending().await
+                }} => Err(e),
                 result=&mut p.0=>result?,
             };
         }

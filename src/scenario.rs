@@ -1,25 +1,73 @@
 use crate::{
+    action::{
+        Action, Direction, Execution,
+        tracking::{Baselines, Tracked, Tracking},
+    },
     driver::{Driver, Node},
     planner::{Planner, Proposal, decide},
+    selector::Selector,
     visual::*,
 };
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::time::{Duration, Instant, sleep};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selector {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    selected: Option<bool>,
+struct Motion {
+    target: Selector,
+    direction: Direction,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    target: Selector,
+    text: String,
+}
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WatchSpec {
+    Own(bool),
+    Target(Tracking),
+}
+impl Step {
+    fn watched(&self) -> bool {
+        matches!(
+            self.watch,
+            Some(WatchSpec::Own(true) | WatchSpec::Target(_))
+        )
+    }
+    fn action(&self) -> Result<Option<(&Selector, Action<'_>)>> {
+        let actions = [
+            self.tap.as_ref().map(|s| (s, Action::Tap)),
+            self.long_press.as_ref().map(|s| (s, Action::LongPress)),
+            self.swipe.as_ref().map(|s| {
+                (
+                    &s.target,
+                    Action::Swipe {
+                        direction: s.direction,
+                    },
+                )
+            }),
+            self.scroll.as_ref().map(|s| {
+                (
+                    &s.target,
+                    Action::Scroll {
+                        direction: s.direction,
+                    },
+                )
+            }),
+            self.input
+                .as_ref()
+                .map(|s| (&s.target, Action::Type { text: &s.text })),
+        ];
+        let mut items = actions.into_iter().flatten();
+        let action = items.next();
+        ensure!(items.next().is_none(), "invalid_step");
+        Ok(action)
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +75,13 @@ pub struct Step {
     tap: Option<Selector>,
     expect: Vec<Selector>,
     instruction: Option<String>,
-    pub watch: Option<bool>,
+    watch: Option<WatchSpec>,
+    #[serde(rename = "longPress")]
+    long_press: Option<Selector>,
+    swipe: Option<Motion>,
+    scroll: Option<Motion>,
+    #[serde(rename = "type")]
+    input: Option<Input>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,67 +112,57 @@ impl Scenario {
         );
         for step in &s.steps {
             ensure!(!step.expect.is_empty(), "missing_expect");
-            ensure!(
-                step.tap.is_some() || step.instruction.is_none() && step.watch.is_none(),
-                "invalid_step"
-            );
+            if let Some((sel, action)) = step.action()? {
+                sel.validate()?;
+                action.validate()?;
+                ensure!(
+                    step.instruction.is_none() || matches!(action, Action::Tap),
+                    "invalid_instruction"
+                );
+            } else {
+                ensure!(
+                    step.instruction.is_none() && step.watch.is_none(),
+                    "invalid_step"
+                );
+            }
             ensure!(
                 step.instruction
                     .as_ref()
                     .is_none_or(|v| !v.trim().is_empty()),
                 "invalid_instruction"
             );
-            for sel in step.expect.iter().chain(&step.tap) {
-                ensure!(sel.id.is_some() || sel.label.is_some(), "missing_selector");
-                ensure!(
-                    [&sel.id, &sel.label, &sel.kind]
-                        .into_iter()
-                        .flatten()
-                        .all(|s| !s.trim().is_empty()),
-                    "invalid_selector"
-                );
+            if let Some(WatchSpec::Target(w)) = &step.watch {
+                w.validate()?;
+            }
+            for sel in &step.expect {
+                sel.validate()?;
             }
         }
         Ok(s)
     }
 }
-fn verify_target(initial: &Node, current: &Node) -> Result<()> {
+fn verify_identity(initial: &Node, current: &Node) -> Result<()> {
     ensure!(
-        initial.frame == current.frame
-            && ["identifier", "label", "kind", "selected"]
-                .iter()
-                .all(|key| initial.get(key) == current.get(key)),
+        [
+            "identifier",
+            "label",
+            "kind",
+            "selected",
+            "focused",
+            "editable"
+        ]
+        .iter()
+        .all(|key| initial.get(key) == current.get(key)),
         "stale_target"
     );
     Ok(())
 }
 
-impl Selector {
-    fn find<'a>(&self, nodes: &'a [Node]) -> Result<Option<&'a Node>> {
-        let mut matches = nodes.iter().filter(|n| {
-            self.id.as_ref().is_none_or(|s| n.get("identifier") == s)
-                && self.label.as_ref().is_none_or(|s| n.get("label") == s)
-                && self
-                    .kind
-                    .as_ref()
-                    .is_none_or(|s| n.label("kind").eq_ignore_ascii_case(s))
-                && self
-                    .selected
-                    .is_none_or(|s| (n.get("selected") == true) == s)
-        });
-        let first = matches.next();
-        ensure!(matches.next().is_none(), "ambiguous_selector");
-        Ok(first)
-    }
-    fn target(&self, nodes: &[Node]) -> Result<Node> {
-        let n = self
-            .find(nodes)?
-            .filter(|n| n.usable() && n.frame.is_some())
-            .context("target_unavailable")?;
-        ensure!(n.frame.unwrap().valid(), "invalid_bounds");
-        Ok(n.clone())
-    }
+fn verify_target(initial: &Node, current: &Node) -> Result<()> {
+    ensure!(initial.frame == current.frame, "stale_target");
+    verify_identity(initial, current)
 }
+
 pub struct ScenarioRun<'a> {
     pub driver: &'a mut Driver,
     pub app: &'a str,
@@ -152,19 +196,78 @@ impl ScenarioRun<'_> {
         &mut self,
         sel: &Selector,
         arm: Option<Rect>,
-    ) -> Result<(Node, image::RgbaImage)> {
+    ) -> Result<(
+        Node,
+        image::RgbaImage,
+        std::sync::Arc<image::RgbaImage>,
+        Vec<Node>,
+    )> {
         let img = self.driver.image(arm.map(|r| vec![r])).await?;
-        let node = sel.target(&self.driver.nodes(self.app).await?)?;
+        let nodes = self.driver.nodes(self.app).await?;
+        let node = sel.target(&nodes)?;
         let patch = node.frame.unwrap().crop(&img)?;
-        Ok((node, patch))
+        Ok((node, patch, img, nodes))
     }
-    pub async fn run_step(
+    async fn baseline(&mut self, sel: &Selector, settle: bool) -> Result<(Node, image::RgbaImage)> {
+        let mut target = sel.target(&self.driver.nodes(self.app).await?)?;
+        if !settle {
+            let (node, patch, ..) = self.observe(sel, target.frame).await?;
+            if self.driver.live.is_some() {
+                verify_target(&target, &node)?;
+            }
+            return Ok((node, patch));
+        }
+
+        // 仅在锁定基线前允许同一控件移动。模型审批和派发前复核仍使用原基线。
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut previous = None;
+        loop {
+            let rect = target.frame.unwrap();
+            if let Some(c) = self.driver.control() {
+                c.focus(rect);
+            }
+            let image = self.driver.image(Some(vec![rect])).await?;
+            if let Some(live) = &mut self.driver.live {
+                // 真机静止时可能停发，连续流则至少等到下一帧。期间闪回也会被记录。
+                sleep(Duration::from_millis(90)).await;
+                live.next(None).await?;
+            }
+            let node = sel.target(&self.driver.nodes(self.app).await?)?;
+            verify_identity(&target, &node)?;
+            ensure!(Instant::now() <= deadline, "stale_target");
+            if node.frame == target.frame {
+                let patch = rect.crop(&image)?;
+                let stable = match &self.driver.live {
+                    Some(live) => live.unchanged(rect)?,
+                    None => previous.as_ref() == Some(&patch),
+                };
+                if stable {
+                    return Ok((node, patch));
+                }
+                previous = Some(patch);
+            } else {
+                previous = None;
+            }
+            target = node;
+            if self.driver.live.is_none() {
+                sleep(Duration::from_millis(50)).await;
+            }
+            ensure!(Instant::now() < deadline, "stale_target");
+        }
+    }
+    async fn run_step(
         &mut self,
+        settle: bool,
         spec: &Step,
         step: &mut Value,
+        bases: &mut Baselines,
         publish: &mut impl FnMut(&Value) -> Result<()>,
     ) -> Result<&'static str> {
-        let Some(sel) = &spec.tap else {
+        if let Some(c) = self.driver.control() {
+            c.show("locating", "", None, None);
+            c.wait().await?;
+        }
+        let Some((sel, action)) = spec.action()? else {
             step["action"] = json!("assert");
             return Ok(if self.expect(spec).await? {
                 "pass"
@@ -172,15 +275,33 @@ impl ScenarioRun<'_> {
                 "fail"
             });
         };
-        step["action"] = json!("tap");
-        let first = sel.target(&self.driver.nodes(self.app).await?)?;
-        let (initial, before) = self.observe(sel, first.frame).await?;
-        if self.driver.live.is_some() {
-            verify_target(&first, &initial)?;
+        step["action"] = json!(action.name());
+        ensure!(
+            matches!(action, Action::Tap) || matches!(self.planner, Planner::Local),
+            "tap_approval_only"
+        );
+        let tracking = if let Some(WatchSpec::Target(spec)) = &spec.watch {
+            Some(Tracked {
+                spec,
+                app: self.app,
+            })
+        } else {
+            None
+        };
+        ensure!(
+            tracking.is_none() || !self.video,
+            "moving_watch_video_unsupported"
+        );
+        if let Some(c) = self.driver.control() {
+            c.show("settling", action.name(), None, None);
         }
+        let (initial, before) = self.baseline(sel, settle).await?;
         let rect = initial.frame.unwrap();
         step["before"] = json!(hash(&before));
         if !matches!(self.planner, Planner::Local) {
+            if let Some(c) = self.driver.control() {
+                c.show("planning", action.name(), Some(rect), None);
+            }
             let proposal = Proposal {
                 input: Value::Null,
                 instruction: Some(
@@ -211,13 +332,16 @@ impl ScenarioRun<'_> {
             let choice = result?;
             ensure!(choice == "tap", "proposal_refused");
         }
-        let watched = spec.watch == Some(true);
+        if let Some(c) = self.driver.control() {
+            c.preview(action.name(), Some(rect)).await?;
+        }
+        let watched = spec.watched();
         let record = watched && self.video;
         if record {
             self.driver.call("start", Value::Null).await?;
         }
         let result = async {
-            let (current, patch) = self.observe(sel, None).await?;
+            let (current, patch, img, nodes) = self.observe(sel, None).await?;
             if let Some(live) = &self.driver.live {
                 live.gate.check(rect)?;
             } else {
@@ -225,19 +349,26 @@ impl ScenarioRun<'_> {
             }
             verify_target(&initial, &current)?;
             let mut watch = Watch::new(&before, rect);
-            dispatch(
-                self.driver,
-                &current,
+            let mut exec = Execution {
+                driver: self.driver,
+                current: &current,
+                action,
                 step,
-                watched.then_some(&mut watch),
-                self.evidence,
-                publish,
-            )
-            .await?;
+                evidence: self.evidence,
+            };
+            if let Some(target) = &tracking {
+                target.run(&mut exec, bases, &img, &nodes, publish).await?;
+            } else {
+                exec.dispatch(watched.then_some(&mut watch), None, publish)
+                    .await?;
+            }
+            if let Some(c) = self.driver.control() {
+                c.wait().await?;
+            }
             if !self.expect(spec).await? {
                 return Ok(false);
             }
-            if watched {
+            if watched && tracking.is_none() {
                 let img = self.driver.image(None).await?;
                 if !self.matches(spec).await? {
                     return Ok(false);
@@ -279,76 +410,36 @@ impl ScenarioRun<'_> {
     }
 }
 
-pub async fn dispatch(
-    driver: &mut Driver,
-    current: &Node,
-    step: &mut Value,
-    watch: Option<&mut Watch<'_>>,
-    evidence: Option<&Path>,
-    publish: &mut impl FnMut(&Value) -> Result<()>,
+pub(crate) async fn run_case(
+    s: &Scenario,
+    mut engine: ScenarioRun<'_>,
+    report: &mut Value,
 ) -> Result<()> {
-    driver.checkpoint().await?;
-    step["receipt"] = json!("unknown");
-    let Some(watch) = watch else {
-        driver.tap(current).await?;
-        step["receipt"] = json!("acknowledged");
-        return Ok(());
-    };
-    step["live"] = json!([]);
-    if let Some(live) = &driver.live {
-        step["source"] = json!("video-stream");
-        let mut cursor = live.seq();
-        let collect = async {
-            let mut start = None;
-            let deadline = Instant::now() + Duration::from_secs(3);
-            loop {
-                let frame = tokio::select! {
-                    result = live.after(cursor) => result?,
-                    _ = tokio::time::sleep_until(deadline), if live.on_change() => break,
-                };
-                cursor = frame.seq;
-                let elapsed = frame.received - *start.get_or_insert(frame.received);
-                watch.receive_image(&frame.pixels, frame.received, step, evidence)?;
-                let item = step["live"].as_array_mut().unwrap().last_mut().unwrap();
-                item["sourceSeq"] = json!(frame.seq);
-                item["keyframe"] = json!(frame.key);
-                publish(step)?;
-                if elapsed >= 2600 {
-                    break;
-                }
-            }
-            Ok::<_, anyhow::Error>(())
-        };
-        // 即便设备的点击回执很慢，观察窗口也必须从派发时开始。
-        let dispatch = async {
-            driver.tap(current).await?;
-            Ok::<_, anyhow::Error>(live.seq())
-        };
-        let (action, observations) = tokio::join!(dispatch, collect);
-        step["ackSourceSeq"] = json!(action?);
-        step["receipt"] = json!("acknowledged");
-        observations?;
-    } else if driver.batch {
-        step["source"] = json!("runner-batch");
-        driver
-            .stream(Some(current.get("ref")), |bytes, t| {
-                watch.receive(bytes, t, step, evidence)?;
-                publish(step)
-            })
+    report["scenario"] = json!(s.name);
+    let mut verdict = "pass";
+    let mut bases = Baselines::default();
+    for (index, spec) in s.steps.iter().enumerate() {
+        let mut publish = engine.driver.live_progress(report, spec.watched());
+        let step = crate::report::begin_step(report);
+        let status = engine
+            .run_step(index > 0, spec, step, &mut bases, &mut publish)
             .await?;
-    } else {
-        driver.tap(current).await?;
-    }
-    step["receipt"] = json!("acknowledged");
-    if driver.live.is_none() && !driver.batch {
-        step["source"] = json!("screenshots");
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(2600) {
-            let bytes = driver.capture().await?;
-            watch.receive(&bytes, now(), step, evidence)?;
-            publish(step)?;
-            sleep(Duration::from_millis(30)).await;
+        step["status"] = json!(status);
+        if status == "fail" || status == "review" && verdict == "pass" {
+            report["reason"] = step["reason"]
+                .as_str()
+                .or(step["process"]["reason"].as_str())
+                .map_or_else(|| json!("expectation_failed"), |r| json!(r));
+        }
+        engine.driver.progress(report)?;
+        if status == "fail" {
+            verdict = "fail";
+            break;
+        }
+        if status == "review" {
+            verdict = "review";
         }
     }
+    report["status"] = json!(verdict);
     Ok(())
 }

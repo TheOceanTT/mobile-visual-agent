@@ -11,6 +11,7 @@
 small,.muted,footer{font-size:12px;color:var(--dim)}.mono,time{font-family:var(--mono);font-size:12px}#metrics{display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--line);padding:16px 0;margin:20px 0 22px}#metrics div{padding-left:18px;border-left:1px solid var(--line)}#metrics div:first-child{padding:0;border:0}.scale{font:11px var(--mono);color:var(--dim);margin-left:auto}strong{font-size:23px;line-height:1.3;font-weight:620;letter-spacing:-.45px}#metrics small{display:block;margin-bottom:5px}#metrics span{font-size:12px;margin-left:5px;color:var(--dim)}
 #layout{display:grid;grid-template-columns:minmax(210px,32%) minmax(0,1fr);gap:22px}#layout.solo{grid-template-columns:1fr}aside,article{min-width:0}.section{margin-bottom:11px}#stage{overflow:hidden;border-radius:var(--round);background:var(--wash);display:grid;place-items:center;position:relative}video,#still{display:block;width:100%;max-height:438px;object-fit:contain}#still{cursor:zoom-in}#thumbs{display:flex;gap:6px;overflow:auto;padding:4px 1px 8px;scrollbar-width:thin}.thumb{border:1px solid var(--line);border-radius:7px;padding:2px;flex:none;width:60px;font:10px var(--mono);color:var(--dim)}.thumb img{display:block;margin-bottom:5px;width:100%;height:60px;object-fit:cover;object-position:bottom;border-radius:4px}.thumb[aria-current=true]{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}button{cursor:pointer;color:inherit;background:none;border:0;font:inherit;padding:0}button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}.link{color:var(--teal);font-size:12px;font-weight:600}.padded{margin-top:15px}.timeline{position:relative;margin:4px 0 16px}.track{position:relative;height:10px;border-radius:4px;background:var(--wash);overflow:hidden}.mark{background:var(--tone);position:absolute;inset-block:0;min-width:2px}input{accent-color:var(--teal);width:100%;margin:4px 0 0;cursor:pointer;display:block}.labels{display:flex;justify-content:space-between;font:11px var(--mono);color:var(--dim);margin-top:5px}#events{max-height:220px;overflow:auto;display:grid;gap:6px}.event{display:flex;align-items:center;gap:9px;width:100%;padding:10px 12px;text-align:left;border:1px solid var(--line);border-radius:8px;font-size:13px}.event:hover,.event[aria-current=true]{background:color-mix(in srgb,var(--tone) 7%,transparent);border-color:color-mix(in srgb,var(--tone) 50%,transparent)}.event .dot,.event b{color:var(--tone)}.event time{margin-left:auto}.arrow{color:var(--dim);font-size:17px}.chart{margin-top:18px}.chart .section{margin-bottom:4px}.plot{position:relative;height:86px}.plot canvas{display:block;width:100%;height:86px;cursor:crosshair}.cursor{position:absolute;inset-block:0;border-left:1px dashed var(--ink);pointer-events:none}#details{margin-top:22px}summary{cursor:pointer;font-weight:600}.step{padding:8px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}footer{border-top:1px solid var(--line);margin-top:20px;padding-top:13px}dialog{background:var(--wash);color:inherit;border:none;border-radius:var(--round);padding:12px;max-width:94%;max-height:95%}dialog::backdrop{background:#101925aa}dialog img{display:block;max-height:560px;max-width:100%}[hidden]{display:none!important}
 @media(max-width:590px){#layout{grid-template-columns:1fr;gap:12px}main{margin-top:9px}#metrics div{padding-left:8px}#metrics span{margin-left:2px;font-size:10px}strong{font-size:18px}h1{font-size:21px}video,#still{max-height:310px}header{gap:3px}#metrics{padding:12px 0;margin:14px 0}.event{gap:6px;padding:9px;font-size:12px}.event time{font-size:11px}.thumb{width:54px}}
+.proof{display:flex;gap:16px;flex-wrap:wrap;padding:12px 20px}.proof figure{margin:0;max-width:30%}.proof img{max-width:100%;max-height:260px;object-fit:contain}.proof figcaption{font-size:12px;margin-bottom:6px}
 </style>
 </head>
 <body>
@@ -58,8 +59,16 @@ else if(r.summary?.uncoveredEvents>0)$('reason').textContent='另有 '+r.summary
 for(const [i,s] of r.steps.entries()){
  if(!i)add($('steps'),'h2','操作记录','padded');
  const row=add($('steps'),'div','','step');
- add(row,'span',(i+1)+' · '+({read:'读取',tap:'点击',wait:'等待',done:'结束',assert:'检查'}[s.action]||'准备'));
- add(row,'span',states[s.status]||s.status);
+ add(row,'span',(i+1)+' · '+({read:'读取',tap:'点击',longPress:'长按',scroll:'滚动',swipe:'滑动',type:'输入',wait:'等待',done:'结束',assert:'检查'}[s.action]||'准备'));
+ const detail=[states[s.status]||s.status,s.frames!=null?s.frames+' 帧':'',s.anomalyMs!=null?sec(s.anomalyMs):'',s.reason].filter(Boolean);
+ add(row,'span',detail.join(' · '));
+ let proof;
+ for(const [key,label] of [['before','操作前'],['failure','异常帧'],['after','操作后']]){
+  const image=$('step-'+(i+1)+'-'+key);if(!image)continue;
+  proof??=add($('steps'),'div','','proof');
+  const figure=add(proof,'figure','');add(figure,'figcaption',label);
+  const pic=add(figure,'img','');pic.src=image.textContent;pic.alt=label;
+ }
 }
 const samples=r.samples||[], stats=r.summary||{};
 if(samples.length)show();

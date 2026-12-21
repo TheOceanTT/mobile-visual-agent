@@ -115,7 +115,7 @@ impl Buffer {
         });
         Ok(base)
     }
-    fn check(&self, rect: Rect) -> Result<()> {
+    fn unchanged(&self, rect: Rect) -> Result<bool> {
         self.latest()?;
         let g = self.guard.as_ref().context("missing_observation")?;
         let (_, changed) = g
@@ -123,7 +123,10 @@ impl Buffer {
             .iter()
             .find(|(r, _)| *r == rect)
             .context("stale_target")?;
-        ensure!(!changed, "stale_target");
+        Ok(!changed)
+    }
+    fn check(&self, rect: Rect) -> Result<()> {
+        ensure!(self.unchanged(rect)?, "stale_target");
         Ok(())
     }
 }
@@ -131,12 +134,27 @@ impl Buffer {
 #[derive(Clone)]
 pub struct Gate(Arc<Mutex<Buffer>>);
 impl Gate {
+    pub fn preview(&self, target: Option<Rect>) -> Result<(Arc<Frame>, Option<bool>)> {
+        let buffer = self.0.lock().unwrap();
+        let frame = buffer.latest()?.clone();
+        let changed = target.and_then(|rect| {
+            buffer
+                .guard
+                .as_ref()?
+                .regions
+                .iter()
+                .find(|(r, _)| *r == rect)
+                .map(|(_, changed)| *changed)
+        });
+        Ok((frame, changed))
+    }
     pub fn check(&self, rect: Rect) -> Result<()> {
         self.0.lock().unwrap().check(rect)
     }
 }
 pub struct Live {
     pub gate: Gate,
+    pub companion: Option<crate::companion::Companion>,
     source: &'static str,
     notices: watch::Receiver<u64>,
     task: JoinHandle<()>,
@@ -249,6 +267,7 @@ impl Live {
         });
         let mut live = Self {
             gate,
+            companion: None,
             source,
             notices,
             task,
@@ -259,6 +278,12 @@ impl Live {
             .context("stream_disconnected")?;
         live.health()?;
         Ok(live)
+    }
+    pub fn control(&self) -> Option<&crate::companion::Control> {
+        self.companion.as_ref().map(|c| &c.control)
+    }
+    pub fn unchanged(&self, rect: Rect) -> Result<bool> {
+        self.gate.0.lock().unwrap().unchanged(rect)
     }
     pub fn on_change(&self) -> bool {
         self.gate.0.lock().unwrap().on_change

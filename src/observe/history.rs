@@ -14,16 +14,21 @@ pub struct Replay {
 }
 
 impl History {
-    pub fn start(first: &Point) -> Self {
+    pub fn start(first: &Point, control: Option<&crate::companion::Control>, stdin: bool) -> Self {
         let (tx, input) = mpsc::channel(1);
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                if !line.trim().is_empty() && tx.blocking_send(line).is_err() {
-                    break;
+        if let Some(c) = control {
+            c.enable_replay(tx.clone());
+        }
+        if stdin {
+            std::thread::spawn(move || {
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() && tx.blocking_send(line).is_err() {
+                        break;
+                    }
                 }
-            }
-        });
-        eprintln!("观察期间可直接输入追问，如「刚才好像跳了一下，帮我回看一下」。");
+            });
+            eprintln!("观察期间可直接输入追问，如「刚才好像跳了一下，帮我回看一下」。");
+        }
         Self {
             frames: VecDeque::from([first.clone()]),
             input,

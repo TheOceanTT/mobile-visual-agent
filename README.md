@@ -31,6 +31,12 @@ MVA=./target/release/mobile-visual-agent
 
 Open the [HTML report](docs/GUIDE.md#observation-report) printed by the CLI. Set `MVA_EVIDENCE=1` for keyframes or `MVA_VIDEO=1` for a recording of the observed region.
 
+For a [live companion](docs/GUIDE.md#live-companion), open Settings in Simplified Chinese, run this example and follow the local link in the terminal.
+
+```sh
+"$MVA" run --companion --case examples/settings.ios.json
+```
+
 ## Test suites
 
 Use one row per case. Fill in **id, task and expect**. [Visual checks and recovery steps](docs/GUIDE.md#test-suites) are optional.
@@ -43,6 +49,6 @@ Open Settings on an iOS simulator set to Simplified Chinese. With 通用 (Genera
 
 Open the `html` path printed by the CLI. The default uses screenshots. Install FFmpeg and add [`--live`](docs/REFERENCE.md#capture-and-video) for live video.
 
-[Physical iPhone](docs/GUIDE.md#physical-iphone) · [Watch a streaming reply](docs/GUIDE.md#continuous-observation) · [Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Verification](VERIFICATION.md)
+[Physical iPhone](docs/GUIDE.md#physical-iphone) · [Watch a streaming reply](docs/GUIDE.md#continuous-observation) · [Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Linked checks](examples/linked-content.json) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Source map](docs/REFERENCE.md#runtime-and-drivers) · [Verification](docs/VERIFICATION.md)
 
 [MIT + NO CLAUDE](LICENSE) · [Third-party components](THIRD_PARTY.md)

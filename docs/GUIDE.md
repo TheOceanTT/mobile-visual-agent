@@ -27,7 +27,7 @@ MVA=./target/release/mobile-visual-agent
 
 Expect `{"steps":3,"valid":true}`. This confirms that the runner can parse the three-step scenario. No device has been touched.
 
-**No device available?** Install FFmpeg with libx264, then run `node --test test/cli.test.mjs`. Local HTTP and TCP servers feed encoded video to the Rust CLI and simulate device controls and model responses. No API key is needed. Streaming tests are marked skipped if FFmpeg is missing.
+**No device available?** Install FFmpeg with libx264, then run `node --test test/live.test.mjs`. Local HTTP and TCP servers feed encoded video to the Rust CLI and simulate device controls and model responses. No API key is needed. Streaming tests are marked skipped if FFmpeg is missing.
 
 ### 2. Choose a device
 
@@ -123,7 +123,7 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 
 `--allow-ui` shares the task, candidate controls, selection state and action history with the host or model. Full screenshots require `--allow-screen` in model mode and an image-capable model. Use authorized test data and a trusted service.
 
-While the AI decides, the runner samples tappable regions. It refuses an outdated tap if the target changed, even if it later looked the same. Tasks allow 16 turns, 45 seconds per decision and 120 seconds overall. The [task guide](../TASKS.md) covers the host protocol and local grammar in Chinese.
+While the AI decides, the runner samples tappable regions. It refuses an outdated tap if the target changed, even if it later looked the same. Tasks allow 16 turns, 45 seconds per decision and 120 seconds overall. The [task guide](TASKS.md) covers the host protocol and local grammar in Chinese.
 
 ## Continuous observation
 
@@ -195,7 +195,25 @@ mva_run --case examples/settings.ios.json
 
 For the second example, open Files first, then run `mva_run --case examples/files.ios.json`. Panel users should open the app in the same bound session.
 
-**To test your app**, open the target page and set `APP` to its bundle ID or package name. Run `mva_run --mode inspect --app "$APP"` for control IDs, then follow the [custom scenario example](REFERENCE.md#add-your-own-app). Scenarios support taps and assertions on identifiable controls in one app. Swipes, text entry and cross-app flows are not supported.
+**To test your app**, open the target page and set `APP` to its bundle ID or package name. Run `mva_run --mode inspect --app "$APP"` for control IDs, then follow the [custom scenario example](REFERENCE.md#add-your-own-app). Argent supports long presses, swipes, scrolling, text entry and [linked content checks](../examples/linked-content.json) inside one app.
+
+## Live companion
+
+Install FFmpeg and connect Argent. The first example starts on the Simplified Chinese Settings home page. For the second, set `APP` and replace the task with your own labels.
+
+```sh
+./target/release/mobile-visual-agent run --companion --case examples/settings.ios.json
+./target/release/mobile-visual-agent run --companion --app "$APP" --task '点击设置，确认通用'
+```
+
+Open the **Companion** link printed in the terminal and click 开始运行. The loopback link contains a temporary control key. Keep it private. The viewer downsizes the latest full screen from the existing frame buffer on demand. Preview alone does not upload or save it.
+
+- **Watch** the green action target and dashed blue observation region. Actions are previewed for 750 ms before final checks. A changed target turns red even if the original image returns.
+- **Take over** with Space to pause or resume, or Esc to pause. Operate the phone directly. Video and timeouts continue. Actions already sent cannot be recalled. Resume still requires a valid target. Click 结束任务 to cancel. Closing the tab leaves the run active.
+- **Redirect** with a [local Chinese command](TASKS.md) such as 点击通用，确认关于本机. Enter replaces the remaining plan in the same app and discards the old proposal. The new instruction stays local. Successful replacements mark the original run `review / operator_redirect`. Failures are preserved.
+- **Observe** with `ask --companion` or `observe --live --companion` under the existing model permissions. Ask about the last five seconds of the selected region. The question and crops go to the configured model. The observation panel allows stopping but cannot dispatch device actions.
+
+The companion enables live video for `run` and `ask`. An explicit `--stream-url` works where supported. Use foreground sessions only. Background submissions, T3 panels and suites are unsupported. The link expires at the end of the run. Check the terminal and HTML report for results.
 
 ## Live video
 
@@ -210,7 +228,7 @@ mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expe
 
 The runtime continuously decodes frames and keeps the latest eight. While a decision is pending it checks each candidate region on every frame. A one-frame change invalidates the affected tap even if the region recovers. The model receives authorized inputs once per decision. Watched taps can capture transitions before the device acknowledges the action.
 
-**Actual output from a [loopback run](../test/cli.test.mjs)** with synthetic MJPEG and a 900 ms tap acknowledgment delay is shown below. Frame 17 reverted and frame 18 recovered. The final UI assertion succeeded, but the visual check failed. Times start at the first locally decoded frame.
+**Actual output from a [loopback run](../test/live.test.mjs)** with synthetic MJPEG and a 900 ms tap acknowledgment delay is shown below. Frame 17 reverted and frame 18 recovered. The final UI assertion succeeded, but the visual check failed. Times start at the first locally decoded frame.
 
 ```json
 {"stream":{"buffered":8,"capacity":8,"error":null,"frames":60,"keyframes":4,"latestKeyframe":18,
@@ -220,13 +238,13 @@ The runtime continuously decodes frames and keeps the latest eight. While a deci
 
 ## Visual checks
 
-Add `"watch": true` to a tap in a fixed scenario. The runtime crops the original target region from each sample and checks two seconds starting at the first match with the final appearance. Plain `--task` validates the target before a tap and omits this post-tap assertion.
+Add `"watch": true` to a tap in a fixed scenario. The runtime crops the original target region from each sample and checks two seconds starting at the first match with the final appearance. For a separate target, try `--task "点击翻译，观察body变化"` with a button labeled 翻译 and a content node with ID body.
 
 - **Fail** if a sample returns to the original appearance or the UI assertions fail.
 - **Review** if the transition is ambiguous, coverage is too short, or sampling gaps, delivery gaps or decoding lag exceed 250 ms.
 - **Pass** when the assertions hold and the samples cover the window without a detected reversal.
 
-In the [Rust simulator run](../VERIFICATION.md), each watched step produced 17–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
+In the [Rust simulator run](VERIFICATION.md), each watched step produced 17–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
 
 ## Reports and CI
 
@@ -286,9 +304,13 @@ Connect by USB, unlock the iPhone and trust the Mac. Install Xcode and FFmpeg an
 
 For natural-language navigation, pass `--app <bundle-id> --allow-ui --allow-actions`. For suites, use `test ... --app <bundle-id> --live`. Verify selectors with `inspect` first. Argent 0.38.0 supplies a formatted XCTest snapshot. Controls and alert visibility can differ from the simulator.
 
+**Server and signing**  The CLI respects `ARGENT_TOOLS_URL`, `argent link` and cloud settings. Otherwise it reuses a local loopback server started with `argent server start`, including its authentication. If several are running, the CLI returns `ambiguous_argent_server`. Select one with `ARGENT_TOOLS_URL` and its `ARGENT_AUTH_TOKEN`.
+
+Without a manual server, the bundled Argent can start one. On Macs with multiple signing teams, put `ARGENT_IOS_TEAM_ID=YOURTEAMID` in `~/.argent/mobile-visual-agent.env` using your ten-character team ID. Only this key is read. The shell variable takes priority. If you set `ARGENT_HOME_DIR`, place the file there. Running servers keep their original signing environment. To change teams, wait for active tasks to finish, run `argent server stop` from the installation that started the server, then restart with the correct `ARGENT_IOS_TEAM_ID`.
+
 Capture selects a screen by device name. Rename or disconnect duplicate phones. Static screens may send no frames. Reports keep actual sample gaps and return `review` when evidence is insufficient. Fixed scenarios cannot use `--live` and `--video` together on an iPhone. Continuous observation supports `MVA_VIDEO=1` to record a region from the same feed.
 
-The [verification notes](../VERIFICATION.md) distinguish simulator runs from loopback tests of the SDK, host and model protocols. Physical-device streaming and actions, live remote inference, cloud devices and other locales remain unverified.
+The [verification notes](VERIFICATION.md) distinguish simulator runs from loopback tests of the SDK, host and model protocols. Physical-device streaming and actions, live remote inference, cloud devices and other locales remain unverified.
 
 ## More guides
 

@@ -39,14 +39,31 @@ Save a file such as `gallery.json` using your app's actual selectors. This examp
 | Field | Contract |
 | --- | --- |
 | `app` | Must match the foreground app. An alert or truncated UI tree interrupts execution. |
-| `expect` | Required on every step. All selectors must match uniquely within about eight seconds. Use `id` or `label`, optionally with `kind` and `selected`. All supplied fields must match. |
-| `tap` | Omit for an assertion-only step. An ambiguous, disabled, out-of-bounds or changed target blocks the tap. |
-| `watch` | Optional on a tap. Tracks the original target rectangle. Best for a visible change in a stable location. |
+| `expect` | Required on every step. Match each selector using `id`, `label` or `contains`, optionally with `kind`, `selected`, `within` and `nth`. |
+| `tap` / `longPress` | Tap or hold for 800 ms. Use at most one action per step. Omit actions for assertions. |
+| `watch` | Use `true` for the original action region or an object for a separate target. |
 | `instruction` | Optional on a tap. Describes the step to the visual model. Defaults to the tap selector. |
 
 The default `hybrid` mode checks controls and images locally. With `--mode agent --allow-crops`, a vision model receives the target crop and instruction. It can approve or refuse the proposed tap. The scenario still controls the steps and pass criteria.
 
-Tasks and JSON scenarios require identifiable controls in one app. They do not support arbitrary coordinates, swipes, typing or cross-app flows. Review inputs before running them. Button filters cannot prevent every side effect.
+From the second scenario step onward, the runner allows up to one second for transitions before locking the action target. Screenshots must match twice in both bounds and pixels. Live streams require stable bounds and at least 90 ms without significant local changes. An idle iPhone can stop sending frames. A different target, a settle timeout or a change after locking causes `stale_target`. Actions are never resent.
+
+### Linked content checks
+
+[Long press and check a message](../examples/linked-content.json) demonstrates the full sequence. Replace the sample app, IDs and labels. Add a sibling `expect` to each action below.
+
+```json
+[
+  { "scroll": { "target": { "id": "feed" }, "direction": "down" } },
+  { "swipe": { "target": { "id": "card" }, "direction": "left" } },
+  { "type": { "target": { "id": "query" }, "text": "Hello" } }
+]
+```
+
+- `contains` is a case-sensitive label substring. `within` requires full geometric containment in a unique rectangle, excluding the container itself. `nth` is one-based in tree order. Ambiguous matches without an ordinal stop the run.
+- Directions are finger motion (`up/down/left/right`). Swipe uses momentum, scroll eases to a stop. Focus a normal editable field before typing. The driver must report focus. No clearing, Enter, sending, password fields or secret placeholders. Use test data.
+- Use a `watch.target` selector that remains identifiable throughout the action. In screenshot mode, the runner locates the region after dispatch. When at least 2% of pixels change between consecutive crops, it checks the bounds again and recrops that frame. Two tree reads verify the final state. Live streams update bounds periodically. Both modes resize crops for comparison. Missing, unstable or ambiguous targets interrupt execution. A change is required by default. Use `expect: "restored"` to compare with the initial crop for that selector. Optional `text` requires an exact label or value in addition to the visual check. Insufficient sampling requires review. No translation quality scoring is included.
+- Use Argent with default scenarios or natural-language tasks. T3 panel and scenario `--mode agent` support tap only. Linked checks use screenshots or `--live`, not `--video`. Only enable `--evidence` for non-sensitive crops. Custom Node drivers implement `perform(operation, frame, signal, ref)` for new actions.
 
 ## Capture and video
 
@@ -81,7 +98,7 @@ Use `--video` with FFmpeg installed and a recording-capable driver to independen
 ## Background runs and multiple devices
 
 - **Background tests** — Replace `run` with `submit` for a fixed scenario. Use `./target/release/mobile-visual-agent status "$RUN_ID"` or `./target/release/mobile-visual-agent stop "$RUN_ID"`. Stopping cannot undo an action. Inspect the device if the receipt is unknown.
-- **Multiple devices** — Run `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"` with a copy of the [matrix template](../matrix.example.json). Replace device IDs and configure the named HTTPS endpoint and token variables. Each row runs in its own process on a distinct device. The template probes only. Set `mode` to `hybrid` and provide a `case` path relative to the working directory to run tests.
+- **Multiple devices** — Run `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"` with a copy of the [matrix template](../examples/matrix.example.json). Replace device IDs and configure the named HTTPS endpoint and token variables. Each row runs in its own process on a distinct device. The template probes only. Set `mode` to `hybrid` and provide a `case` path relative to the working directory to run tests.
 - **Argent replay** — `./target/release/mobile-visual-agent run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` checks and executes a reviewed YAML flow directly through Argent. The JSON runtime's checks do not apply.
 
 ## Node.js integration
@@ -104,8 +121,17 @@ The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](../index.mjs) u
 
 ## Runtime and drivers
 
-Rust handles the [CLI and device locks](../src/main.rs), [natural-language tasks](../src/task.rs), [model and host decisions](../src/planner.rs), [scenarios](../src/scenario.rs), [stream decoding and buffering](../src/live.rs), [visual analysis](../src/visual.rs) and [multi-device scheduling](../src/matrix.rs). It decodes and compares samples locally, so the model does not need to process a video stream.
+| Responsibility | Source |
+| --- | --- |
+| CLI and device locks | [`main.rs`](../src/main.rs) · [`runner.rs`](../src/runner.rs) |
+| Tasks and model decisions | [`ask.rs`](../src/ask.rs) · [`task/mod.rs`](../src/task/mod.rs) · [`planner.rs`](../src/planner.rs) |
+| Scenarios and selectors | [`scenario.rs`](../src/scenario.rs) · [`selector.rs`](../src/selector.rs) |
+| Actions and linked checks | [`action/mod.rs`](../src/action/mod.rs) · [`action/tracking.rs`](../src/action/tracking.rs) |
+| Streaming and visual analysis | [`live.rs`](../src/live.rs) · [`visual.rs`](../src/visual.rs) · [`observe/mod.rs`](../src/observe/mod.rs) |
+| Device selection and transport | [`device.rs`](../src/device.rs) · [`driver/mod.rs`](../src/driver/mod.rs) · [`driver/bridge.mjs`](../src/driver/bridge.mjs) · [`driver/drivers.mjs`](../src/driver/drivers.mjs) |
+| Suites and scheduling | [`suite/mod.rs`](../src/suite/mod.rs) · [`matrix.rs`](../src/matrix.rs) |
+| Reports and Node.js API | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
-For device operations, Rust starts a [Node.js adapter](../src/bridge.mjs) that calls the [Argent SDK or T3 Device panel](../src/drivers.mjs). The two local processes exchange UI trees and PNG data over standard I/O. Help, scenario validation and Rust unit tests run without npm dependencies.
+Rust decodes and compares sampled frames locally. For device operations, the Node.js adapter exchanges UI trees, images and actions with Rust over standard I/O and connects to Argent or the T3 Device panel. Help, scenario validation and Rust unit tests run without npm dependencies.
 
 From the repository root, run `cargo test --locked` for the Rust core. After building the release binary and installing the npm dependencies, run `npm test` for the CLI, device adapters and Node.js API.

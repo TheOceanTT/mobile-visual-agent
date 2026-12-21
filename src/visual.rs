@@ -20,6 +20,13 @@ pub struct Rect {
     pub height: f64,
 }
 impl Rect {
+    pub fn contains(self, child: Self) -> bool {
+        child.valid()
+            && child.x >= self.x
+            && child.y >= self.y
+            && child.x + child.width <= self.x + self.width + 1e-9
+            && child.y + child.height <= self.y + self.height + 1e-9
+    }
     pub fn valid(self) -> bool {
         self.x >= 0.
             && self.y >= 0.
@@ -58,6 +65,18 @@ impl Rect {
     pub fn crop(self, img: &RgbaImage) -> Result<RgbaImage> {
         let (x, y, width, height) = self.bounds(img)?;
         Ok(image::imageops::crop_imm(img, x, y, width, height).to_image())
+    }
+}
+pub fn normalize(image: RgbaImage, base: &RgbaImage) -> RgbaImage {
+    if image.dimensions() == base.dimensions() {
+        image
+    } else {
+        image::imageops::resize(
+            &image,
+            base.width(),
+            base.height(),
+            image::imageops::FilterType::Triangle,
+        )
     }
 }
 pub fn decode(bytes: &[u8]) -> Result<RgbaImage> {
@@ -138,7 +157,15 @@ pub struct Watch<'a> {
     origin: Option<i64>,
     frames: Vec<Frame>,
     pub check_white: bool,
+    pub track_content: bool,
     first_white: Option<usize>,
+}
+fn blank(image: &RgbaImage) -> bool {
+    let white = image
+        .pixels()
+        .filter(|p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245)
+        .count();
+    white as f64 >= image.width() as f64 * image.height() as f64 * 0.98
 }
 impl<'a> Watch<'a> {
     pub fn new(before: &'a RgbaImage, rect: Rect) -> Self {
@@ -148,8 +175,21 @@ impl<'a> Watch<'a> {
             origin: None,
             frames: vec![],
             check_white: false,
+            track_content: false,
             first_white: None,
         }
+    }
+    pub fn patch(&self, img: &RgbaImage) -> Result<RgbaImage> {
+        Ok(normalize(self.rect.crop(img)?, self.before))
+    }
+    pub fn content_changed(&self, patch: &RgbaImage) -> Result<bool> {
+        let Some(last) = self.frames.last() else {
+            return Ok(false);
+        };
+        Ok(difference(&last.patch, patch)? >= 0.02)
+    }
+    pub fn relocate(&mut self, rect: Rect) {
+        self.rect = rect;
     }
     pub fn receive(
         &mut self,
@@ -167,20 +207,25 @@ impl<'a> Watch<'a> {
         step: &mut Value,
         evidence: Option<&Path>,
     ) -> Result<()> {
-        let patch = self.rect.crop(img)?;
+        self.receive_patch(img, self.patch(img)?, written, step, evidence)
+    }
+    pub fn receive_patch(
+        &mut self,
+        img: &RgbaImage,
+        patch: RgbaImage,
+        written: i64,
+        step: &mut Value,
+        evidence: Option<&Path>,
+    ) -> Result<()> {
         let origin = *self.origin.get_or_insert(written);
         let ms = written - origin;
         let decoded = now() - origin;
         let delta = difference(self.before, &patch)?;
         let seq = self.frames.len() + 1;
-        if self.check_white && self.first_white.is_none() {
-            let white = img
-                .pixels()
-                .filter(|p| p[0] >= 245 && p[1] >= 245 && p[2] >= 245)
-                .count();
-            if white as f64 >= img.width() as f64 * img.height() as f64 * 0.98 {
-                self.first_white = Some(seq);
-            }
+        if self.first_white.is_none()
+            && (self.check_white && blank(img) || self.track_content && blank(&patch))
+        {
+            self.first_white = Some(seq);
         }
         let digest = hash(&patch);
         let mut entry = json!({"seq":seq,"ms":ms,"decodedMs":decoded,"delta":delta,"hash":digest});
@@ -207,6 +252,13 @@ impl<'a> Watch<'a> {
         png(&self.frames[seq - 1].patch)
     }
     pub fn finish(&self, after: &RgbaImage) -> Result<Value> {
+        if self.track_content
+            && let Some(i) = self.first_white
+            && !blank(self.before)
+            && !blank(after)
+        {
+            return Ok(json!({"status":"fail","reason":"white_flash","firstDifference":i}));
+        }
         if self.check_white {
             if let Some(i) = self.first_white {
                 return Ok(json!({"status":"fail","reason":"white_screen","firstDifference":i}));

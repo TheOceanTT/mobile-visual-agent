@@ -4,9 +4,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::sync::Mutex;
 use tokio::{
@@ -27,7 +29,20 @@ pub struct Node {
     #[serde(flatten)]
     pub fields: serde_json::Map<String, Value>,
 }
+pub(crate) static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?i)密码|验证码|口令|密钥|助记词|passcode|password|secret|one.time.code").unwrap()
+});
 impl Node {
+    pub fn input(&self) -> bool {
+        self.get("editable") == true
+            && self.get("password") != true
+            && !self.label("kind").to_ascii_lowercase().contains("secure")
+            && !self.sensitive()
+    }
+    pub fn sensitive(&self) -> bool {
+        SENSITIVE.is_match(self.label("label")) || SENSITIVE.is_match(self.label("identifier"))
+    }
+
     pub fn get(&self, key: &str) -> &Value {
         self.fields.get(key).unwrap_or(&Value::Null)
     }
@@ -81,15 +96,18 @@ pub struct Driver {
 impl Driver {
     pub fn launch(device: &str, panel: Option<&Path>, dir: &Path, id: &str) -> Result<Self> {
         let mut cmd = Command::new("node");
-        cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.mjs"))
-            .arg(device)
-            .env("ARGENT_SESSION", id)
-            .env("ARGENT_ARTIFACTS_DIR", dir.join("artifacts"))
-            .env_remove("VISION_TOKEN")
-            .env_remove("MOBILE_AGENT_CHILD_ID")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/driver/bridge.mjs"
+        ))
+        .arg(device)
+        .env("ARGENT_SESSION", id)
+        .env("ARGENT_ARTIFACTS_DIR", dir.join("artifacts"))
+        .env_remove("VISION_TOKEN")
+        .env_remove("MOBILE_AGENT_CHILD_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
         // 终端中断由 Rust 处理，桥接进程收到 EOF 后仍需释放设备。
         #[cfg(unix)]
         cmd.process_group(0);
@@ -129,7 +147,7 @@ impl Driver {
     }
     pub fn progress(&self, v: &Value) -> Result<()> {
         if let Some(dir) = &self.dir {
-            crate::save(dir, v)?;
+            crate::report::save(dir, v)?;
         }
         Ok(())
     }
@@ -154,7 +172,7 @@ impl Driver {
             }
             // 保留已经完成的步骤，只替换正在采样的步骤。
             snapshot["steps"].as_array_mut().unwrap().push(step.clone());
-            crate::save(dir, snapshot)?;
+            crate::report::save(dir, snapshot)?;
             snapshot["steps"].as_array_mut().unwrap().pop();
             last = Some(now);
             Ok(())
@@ -203,7 +221,7 @@ impl Driver {
             _ => bail!("argent_release_unconfirmed"),
         }
     }
-    pub async fn nodes(&mut self, app: &str) -> Result<Vec<Node>> {
+    pub async fn nodes(&self, app: &str) -> Result<Vec<Node>> {
         let mut tree = self.call("tree", Value::Null).await?;
         ensure!(tree["app"] == app, "wrong_foreground");
         ensure!(tree["alert"] != true, "alert_present");
@@ -214,6 +232,9 @@ impl Driver {
         let b = self.call("capture", Value::Null).await?;
         Ok(STANDARD.decode(b.as_str().context("missing_screenshot")?)?)
     }
+    pub fn control(&self) -> Option<&crate::companion::Control> {
+        self.live.as_ref().and_then(Live::control)
+    }
     pub async fn checkpoint(&mut self) -> Result<()> {
         if let Some(dir) = &self.dir {
             ensure!(!dir.join("stop").try_exists()?, "stop_requested");
@@ -223,13 +244,14 @@ impl Driver {
         }
         Ok(())
     }
-    pub async fn tap(&self, node: &Node) -> Result<()> {
-        let args = json!({"frame":node.frame,"ref":node.get("ref")});
+    pub async fn perform(&self, node: &Node, action: crate::action::Action<'_>) -> Result<()> {
+        let args = json!({"frame":node.frame,"ref":node.get("ref"),"operation":action});
         let Some(live) = &self.live else {
-            self.call("tap", args).await?;
+            self.call("perform", args).await?;
             return Ok(());
         };
         let gate = live.gate.clone();
+        let control = live.control().cloned();
         let rect = node.frame.context("invalid_bounds")?;
         let wire = self.wire.clone();
         let dir = self.dir.clone();
@@ -241,7 +263,13 @@ impl Driver {
                 ensure!(!path.join("stop").try_exists()?, "stop_requested");
             }
             gate.check(rect)?;
-            port.call("tap", args).await?;
+            if let Some(c) = &control {
+                c.commit()?;
+            }
+            port.call("perform", args).await?;
+            if let Some(c) = &control {
+                c.phase("observing");
+            }
             Ok::<_, anyhow::Error>(())
         });
         actions.join_next().await.context("action_cancelled")??

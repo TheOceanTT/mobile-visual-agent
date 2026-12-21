@@ -38,10 +38,12 @@ export function phoneTree(data) {
     if (pad.length > hiddenIndent) continue
     hiddenIndent = Infinity
     if (role === 'Alert' || role === 'Sheet') throw Error('alert_present')
-    if (/TextField|Secure|Keyboard|TextView/.test(role) || /\[[^\]]*password[^\]]*\]$/.test(details)) {
+    const editable = /TextField|TextView|SearchField/.test(role)
+    if (/Secure|Keyboard/.test(role) || /\[[^\]]*password[^\]]*\]$/.test(details)) {
       hiddenIndent = pad.length
       continue
     }
+    if (editable) hiddenIndent = pad.length
     const flags = /(?:^| )\[([\w,-]+)\]$/.exec(details)
     const attrs = flags ? details.slice(0, flags.index) : details
     const states = flags ? flags[1].split(',') : []
@@ -56,8 +58,10 @@ export function phoneTree(data) {
       throw Error('invalid_bounds')
     }
     if (!width || !height || x === 1 || y === 1) continue
+    if (editable && (!fields.id || /密码|验证码|password|passcode/i.test(details))) continue
     nodes.push({
-      role, kind: role.replace(/^AX/, ''), identifier: fields.id, label: fields.label, value: fields.value,
+      ...(editable ? { editable: true, focused: states.includes('focused') } : {}),
+      role, kind: role.replace(/^AX/, ''), identifier: fields.id, label: editable ? undefined : fields.label, value: editable ? undefined : fields.value,
       selected: states.includes('selected'), disabled: states.includes('disabled'),
       frame: { x, y, width: Math.min(width, 1 - x), height: Math.min(height, 1 - y) }
     })

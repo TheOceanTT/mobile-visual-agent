@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
+import { configureArgent } from './argent-server.mjs'
 import { argent, panel } from './drivers.mjs'
 
 const encode = bytes => bytes.toString('base64')
@@ -8,6 +9,7 @@ const safeError = e => [e?.code, e?.message].find(value =>
 
 export async function serve(input, output, options, finish) {
   const { driver, decide, plan, checkStop } = options
+  let prepare = options.prepare
   const controller = new AbortController()
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
   const send = value => output.write(JSON.stringify(value) + '\n')
@@ -22,7 +24,12 @@ export async function serve(input, output, options, finish) {
     open: app => driver.open(app, signal),
     tree: () => driver.tree(signal),
     capture: async () => encode(await driver.capture(signal)),
-    tap: args => driver.tap(args.frame, AbortSignal.any([signal, AbortSignal.timeout(8000)]), args.ref),
+    perform: ({ frame, ref, operation }) => {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      if (operation.action === 'tap') return driver.tap(frame, deadline, ref)
+      if (!driver.perform) throw Error('unsupported_action')
+      return driver.perform(operation, frame, deadline, ref)
+    },
     tapAndCapture: args => driver.tapAndCapture(args.ref, AbortSignal.any([signal, AbortSignal.timeout(8000)]), frame),
     monitor: () => driver.monitor(signal, frame),
     start: async () => { await driver.start(signal); recording = true },
@@ -51,6 +58,10 @@ export async function serve(input, output, options, finish) {
       if (request.op === 'finish') return finish(request)
       try {
         signal.throwIfAborted()
+        if (prepare) {
+          await prepare()
+          prepare = undefined
+        }
         const value = await commands[request.op](request.args)
         send({ value: value ?? null })
       } catch (e) {
@@ -68,7 +79,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [, , device, binary, dir] = process.argv
   const driver = binary ? panel(binary, dir, device) : argent(device)
   try {
-    await serve(process.stdin, process.stdout, { driver })
+    await serve(process.stdin, process.stdout, { driver, prepare: binary ? undefined : () => configureArgent(process.env) })
   } finally {
     if (!binary) {
       // 先停止录制，再用原会话释放设备。任务的 signal 此时已取消。

@@ -9,6 +9,49 @@ use std::{
     path::Path,
 };
 
+pub(crate) fn stamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+pub(crate) fn save(dir: &Path, v: &Value) -> Result<()> {
+    let tmp = dir.join("report.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    fs::rename(tmp, dir.join("report.json"))?;
+    Ok(())
+}
+pub(crate) fn begin_step(report: &mut Value) -> &mut Value {
+    let steps = report["steps"].as_array_mut().unwrap();
+    steps.push(json!({"index":steps.len()+1,"status":"running","monitored":0}));
+    steps.last_mut().unwrap()
+}
+pub(crate) fn reason(e: &anyhow::Error) -> String {
+    let s = e.to_string();
+    if s.len() <= 80
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        s
+    } else {
+        "runtime_error".into()
+    }
+}
+pub(crate) fn error(report: &mut Value, e: &anyhow::Error) {
+    let r = reason(e);
+    let status = if r == "stop_requested" {
+        "stopped"
+    } else {
+        "error"
+    };
+    if let Some(s) = report["steps"]
+        .as_array_mut()
+        .and_then(|steps| steps.last_mut())
+        && s["status"] == "running"
+    {
+        s["status"] = json!(status)
+    }
+    report["status"] = json!(status);
+    report["reason"] = json!(r);
+}
+
 pub fn write(dir: &Path, report: &Value) -> Result<()> {
     let mut data = json!({});
     for key in [
@@ -29,7 +72,11 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|step| json!({"action":step["action"],"status":step["status"]}))
+            .map(|step|{
+                let process=&step["process"];
+                let anomaly=process["firstDifference"].as_u64().and_then(|i|i.checked_sub(1)).map(|i|&step["live"][i as usize]["ms"]);
+                json!({"action":step["action"],"status":step["status"], "reason":step["reason"].as_str().or(process["reason"].as_str()),"frames":step["live"].as_array().map(Vec::len),"anomalyMs":anomaly})
+            })
             .collect(),
     );
     data["source"] = report["stream"]["source"].clone();
@@ -68,6 +115,22 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
                 r#"<script type="application/octet-stream" id="frame-{seq}">data:image/png;base64,"#
             )?;
             embed(&mut out, &path)?;
+        }
+    }
+    for i in 1..=data["steps"].as_array().unwrap().len() {
+        for (tag, name) in [
+            ("before", format!("{i}-before.png")),
+            ("failure", format!("failure-{i}.png")),
+            ("after", format!("{i}-after.png")),
+        ] {
+            let path = dir.join(name);
+            if path.try_exists()? {
+                write!(
+                    out,
+                    r#"<script type="application/octet-stream" id="step-{i}-{tag}">data:image/png;base64,"#
+                )?;
+                embed(&mut out, &path)?;
+            }
         }
     }
     if text(report, "video") == "observation.mp4" {

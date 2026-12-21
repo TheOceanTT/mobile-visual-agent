@@ -39,14 +39,31 @@
 | 字段 | 规则 |
 | --- | --- |
 | `app` | 必须与前台应用完全一致。出现弹窗或控件树被截断时中止。 |
-| `expect` | 每步必填，所有选择器都要在约 8 秒内唯一匹配。至少填写 `id` 或 `label`，可加 `kind` 和 `selected`。所有填写的字段都要匹配。 |
-| `tap` | 省略时只做断言。目标不唯一、不可用、位置越界或复核时发生变化，均不会点击。 |
-| `watch` | 点击步骤可选。观察点击前目标所在的矩形区域，适合位置稳定且外观有明显变化的控件。 |
+| `expect` | 每步必填，每个选择器都须匹配。选择器用 `id`、`label` 或 `contains`，可组合 `kind`、`selected`、`within` 和 `nth`。 |
+| `tap` / `longPress` | 点击或长按 800 毫秒。每步最多一个动作，省略则只断言。 |
+| `watch` | `true` 观察动作原区域。对象形式指定独立观察目标。 |
 | `instruction` | 点击步骤可选。告诉视觉模型这一步的目标，默认使用点击选择器。 |
 
 默认的 `hybrid` 模式在本地检查控件和图像。使用 `--mode agent --allow-crops` 时，视觉模型会收到目标区域截图和操作说明。它只能批准或拒绝这次点击，步骤和验收条件仍由用例决定。
 
-自然语言任务和 JSON 用例都要求在单个应用内有可识别的控件。目前不支持任意坐标、滑动、输入文字或跨应用操作。请先审查要执行的内容，按钮过滤无法阻止所有有副作用的操作。
+固定用例从第 2 步起，在锁定操作目标前给转场最多 1 秒。截图模式要求连续两次目标框和裁片一致。实时流要求目标框稳定且至少 90ms 内区域没有明显变化，静止停发的 iPhone 无需额外帧。目标身份变化、超时或锁定后再次变化会报 `stale_target`，不会重发动作。
+
+### 联动检查
+
+[长按消息并检查正文](../examples/linked-content.json)展示了独立观察和恢复检查。将示例应用、控件 ID 和文案替换为实际值。每个动作还需同级 `expect`。
+
+```json
+[
+  { "scroll": { "target": { "id": "feed" }, "direction": "down" } },
+  { "swipe": { "target": { "id": "card" }, "direction": "left" } },
+  { "type": { "target": { "id": "query" }, "text": "Hello" } }
+]
+```
+
+- `contains` 区分大小写，匹配 label 子串。`within` 以唯一容器的矩形完整包含为准，排除容器自身。`nth` 按控件树顺序从 1 开始。没有指定序号时重名会停止执行。
+- `up/down/left/right` 表示手指方向。滑动有惯性，滚动减速停止。输入前先聚焦普通输入框，设备必须能报告焦点。输入不清空、不回车、不发送，禁止密码和密钥占位符。使用测试数据。
+- `watch.target` 使用动作前后都可定位的选择器。截图模式在动作后定位一次，相邻正文裁片至少 2% 的像素变化时重新读树并重裁当前帧，结束时再核对两次控件树。视频流模式定期更新位置。两种模式都按初始尺寸缩放比对。控件消失、歧义或终态不稳定会中止。默认要求画面变化，`expect: "restored"` 检查同一选择器首次观察前的画面，`text` 额外精确匹配 label 或 value。文本正确仍需视觉通过。采样不足标记为复核。没有内置翻译质量评分。
+- 使用 Argent 默认模式或自然语言任务。T3 面板和固定用例的 `--mode agent` 只执行点击。联动观察支持 `--live` 或截图，不能和 `--video` 同用。加 `--evidence` 保存可能含私密内容的裁片。自定义 Node 驱动需提供 `perform(operation, frame, signal, ref)` 执行新动作。
 
 ## 取帧与录像
 
@@ -81,7 +98,7 @@ Argent 在点击后连续请求截图。面板将一次点击与 24 次截图放
 ## 后台任务与多设备
 
 - **后台运行**　固定用例可把 `run` 换成 `submit`。通过 `./target/release/mobile-visual-agent status "$RUN_ID"` 查询，用 `./target/release/mobile-visual-agent stop "$RUN_ID"` 请求停止。停止无法撤销已下发的动作，回执不明时请先检查设备现场。
-- **多设备并行**　复制[矩阵模板](../matrix.example.json)，替换设备标识，配置各行指定的 HTTPS 地址和令牌环境变量，再执行 `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"`。每行使用独立进程，设备不能重复。模板默认只探测。要运行用例，将 `mode` 改为 `hybrid` 并填写相对启动目录的 `case` 路径。
+- **多设备并行**　复制[矩阵模板](../examples/matrix.example.json)，替换设备标识，配置各行指定的 HTTPS 地址和令牌环境变量，再执行 `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"`。每行使用独立进程，设备不能重复。模板默认只探测。要运行用例，将 `mode` 改为 `hybrid` 并填写相对启动目录的 `case` 路径。
 - **Argent 回放**　`./target/release/mobile-visual-agent run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` 直接交给 Argent 检查并执行已审核的 YAML 流程，不经过 JSON 运行器的检查。
 
 ## Node.js 接入
@@ -104,8 +121,17 @@ console.log(result.status)
 
 ## 运行器与设备驱动
 
-Rust 负责[命令行和设备锁](../src/main.rs)、[自然语言任务](../src/task.rs)、[模型与宿主决策](../src/planner.rs)、[固定用例](../src/scenario.rs)、[视频流与帧缓冲](../src/live.rs)、[视觉分析](../src/visual.rs)和[多设备调度](../src/matrix.rs)。采样帧在本机解码和比对，模型无需逐帧处理视频。
+| 职责 | 源码 |
+| --- | --- |
+| 命令入口与设备锁 | [`main.rs`](../src/main.rs) · [`runner.rs`](../src/runner.rs) |
+| 自然语言任务与模型决策 | [`ask.rs`](../src/ask.rs) · [`task/mod.rs`](../src/task/mod.rs) · [`planner.rs`](../src/planner.rs) |
+| 固定用例与控件定位 | [`scenario.rs`](../src/scenario.rs) · [`selector.rs`](../src/selector.rs) |
+| 动作执行与联动观察 | [`action/mod.rs`](../src/action/mod.rs) · [`action/tracking.rs`](../src/action/tracking.rs) |
+| 实时取帧与视觉分析 | [`live.rs`](../src/live.rs) · [`visual.rs`](../src/visual.rs) · [`observe/mod.rs`](../src/observe/mod.rs) |
+| 设备选择与通信 | [`device.rs`](../src/device.rs) · [`driver/mod.rs`](../src/driver/mod.rs) · [`driver/bridge.mjs`](../src/driver/bridge.mjs) · [`driver/drivers.mjs`](../src/driver/drivers.mjs) |
+| 测试集与多设备调度 | [`suite/mod.rs`](../src/suite/mod.rs) · [`matrix.rs`](../src/matrix.rs) |
+| 报告与 Node.js 接口 | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
-连接设备时，Rust 通过标准输入输出调用 [Node.js 适配器](../src/bridge.mjs)，由它对接 [Argent SDK 和 T3 Device 面板](../src/drivers.mjs)。控件树和 PNG 数据在本机进程间传递。设备操作仍需 Node.js。Rust 命令行的帮助、用例校验和 Rust 单元测试无需安装 npm 依赖。
+Rust 在本机解码和比对采样帧。连接设备时，Rust 通过标准输入输出与 Node.js 适配器交换控件树、画面和动作，由适配器对接 Argent 或 T3 Device 面板。查看帮助、校验用例和运行 Rust 单元测试无需安装 npm 依赖。
 
 从仓库根目录运行 `cargo test --locked` 验证 Rust 核心。构建 Release 版本并安装 npm 依赖后，执行 `npm test` 验证命令行、设备适配器和 Node.js 接口。

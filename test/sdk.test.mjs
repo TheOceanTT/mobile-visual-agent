@@ -6,8 +6,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { PNG } from 'pngjs'
-import { argent } from '../src/drivers.mjs'
-import { vision } from '../src/model.mjs'
+import { argent } from '../src/driver/drivers.mjs'
+import { vision } from '../src/task/model.mjs'
 
 test('真实 Argent Client 通过本地协议服务枚举、读树、下载截图和下发动作', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mobile-agent-test-'))

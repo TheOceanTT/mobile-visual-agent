@@ -93,7 +93,7 @@ pub async fn start(args: Args) -> Result<u8> {
         suite: Some(Suite(cases)),
         ..Default::default()
     };
-    crate::run(opts, false).await
+    crate::runner::run(opts, false).await
 }
 
 impl Suite {
@@ -125,7 +125,7 @@ impl Suite {
             let started = Instant::now();
             let folder = dir.join(format!("case-{}", index + 1));
             if opts.evidence {
-                crate::prepare(&folder)?;
+                crate::runner::prepare(&folder)?;
             }
             report["cases"][index]["status"] = json!("running");
             d.progress(report)?;
@@ -141,6 +141,7 @@ impl Suite {
                 },
                 screen: opts.allow_screen,
                 open: false,
+                evidence: None,
                 checks: Some(Checks {
                     visual: case.visual,
                     selected: case.selected,
@@ -151,10 +152,10 @@ impl Suite {
                 .await
                 .context("case_timeout")?;
             if let Err(err) = result {
-                crate::error(row, &err);
+                crate::report::error(row, &err);
                 // 通道失步或回执不明时不能再发动作。普通断言失败可在恢复后继续。
                 if !matches!(
-                    crate::reason(&err).as_str(),
+                    crate::report::reason(&err).as_str(),
                     "target_not_found"
                         | "ambiguous_selector"
                         | "no_readable_value"
@@ -188,7 +189,7 @@ impl Suite {
             .context("recovery_timeout")
             .and_then(|x| x);
             if let Err(err) = reset {
-                crate::error(recovery, &err);
+                crate::report::error(recovery, &err);
                 bail!("recovery_failed")
             }
             recovery["status"] = json!("pass");
@@ -247,6 +248,7 @@ async fn restore(
             screen: false,
             open: false,
             checks: Some(Checks::default()),
+            evidence: None,
         };
         back.run(d, report).await?;
     }

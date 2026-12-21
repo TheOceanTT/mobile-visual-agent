@@ -1,4 +1,4 @@
-use crate::{Options, driver::Driver, root, visual};
+use crate::{Options, driver::Driver, runner::root, visual};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

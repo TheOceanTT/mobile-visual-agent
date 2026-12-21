@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>陪看 · Mobile Visual Agent</title>
+<style>
+:root{color-scheme:dark;--lime:#bcf57c;--sky:#7fcaff;--low:#a2adb6;--line:#30373c;--bg:#14191d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:#f0f4f7;font:14px/1.55 system-ui,"PingFang SC",sans-serif}
+header,.row,footer{display:flex;align-items:center;gap:12px}
+header{padding:0 26px;height:66px;border-bottom:1px solid var(--line)}
+header svg{color:var(--lime)}
+strong{font-size:16px;letter-spacing:-.35px}
+small,p,footer{color:var(--low);font-size:13px}
+small{border-left:1px solid #485156;padding-left:14px}
+#net{margin-left:auto;color:var(--lime);font-size:13px}
+#net:before{content:'';display:inline-block;border-radius:100%;background:currentColor;width:7px;height:7px;margin-right:8px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:calc(100dvh - 66px)}
+section{position:relative;background:radial-gradient(#252c30 .85px,transparent 1px) 0 0/18px 18px,#0d1114;display:grid;place-items:center;padding:48px 22px 56px}
+#screen{position:relative;max-width:100%;box-shadow:0 10px 50px #0008}
+img{display:block;max-width:100%;width:auto;height:auto;max-height:calc(100dvh - 176px)}
+.box{position:absolute;border:2px solid;box-shadow:0 0 0 1px #10171999;border-radius:5px;pointer-events:none}
+#target{color:var(--lime);background:#bcf57c12}
+#target[data-blocked=true]{color:#ff8580;background:#ff85801c}
+#focus{color:var(--sky);background:#7fcaff0e;border-style:dashed}
+#counter{position:absolute;left:22px;top:16px;color:var(--low);font:12px ui-monospace,monospace;letter-spacing:1px}
+footer{position:absolute;bottom:15px;gap:22px;font-size:12px}
+footer span:before{content:'';display:inline-block;width:10px;height:8px;border:1.5px solid var(--lime);border-radius:2px;margin-right:7px}
+footer span+span:before{border:dashed 1.5px var(--sky)}
+aside{border-left:1px solid var(--line);padding:30px 25px;display:flex;flex-direction:column;gap:26px}
+h2{font-weight:550;font-size:13px;color:var(--low);margin:0 0 10px}
+h1{font-size:24px;margin:5px 0;font-weight:600;letter-spacing:-.6px}
+p{margin:8px 0 0}
+#phase{color:var(--sky);font-size:13px}
+#status{min-height:114px}
+#gate{margin-left:auto;font-size:12px;background:#26302c;color:var(--lime);padding:4px 9px;border-radius:6px}
+button,textarea{font:inherit;border-radius:9px;outline-offset:4px}
+button{cursor:pointer;min-height:42px;border:1px solid #485056;background:#21292f;color:#ecf2f5;padding:8px 13px;font-weight:550}
+button:disabled{opacity:.45;cursor:default}
+button:hover:enabled{filter:brightness(1.14)}
+#toggle{background:var(--lime);color:#14220c;border:0;flex:1}
+#stop{color:#ffaba7}
+#composer{border-top:1px solid var(--line);padding-top:24px}
+textarea{display:block;width:100%;padding:12px;resize:vertical;min-height:94px;background:#0d1215;color:white;border:1px solid #414b51;margin:0 0 10px}
+textarea:focus{outline:1px solid var(--lime)}
+#send{width:100%}
+#notice{color:#ffce8b;overflow-wrap:anywhere}
+#keys{margin-top:auto;font-size:12px}
+kbd{padding:2px 6px;border:1px solid var(--line);border-radius:4px}
+[hidden]{display:none!important}
+@media(max-width:740px){header{padding:0 15px;height:54px}small{display:none}main{display:block}section{padding:34px 14px 42px}img{max-height:48dvh}#counter{top:10px;left:12px}footer{bottom:10px}aside{border:0;border-top:1px solid var(--line);padding:18px;gap:16px}#status{min-height:0}#keys{display:none}}
+</style>
+<header>
+<svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M3 10V6Q3 3 6 3H10M18 3H22Q25 3 25 6V10M25 18V22Q25 25 22 25H18M10 25H6Q3 25 3 22V18"/><path d="M8 14L12 18L20 10"/></svg>
+<strong>Mobile Visual Agent</strong><small>实时陪看</small><span id="net">正在连接</span>
+</header>
+<main>
+<section>
+<div id="counter"></div>
+<div id="screen"><img id="phone" alt="正在等待手机画面"><div class="box" id="target" hidden></div><div class="box" id="focus" hidden></div></div>
+<footer><span>动作目标</span><span>观察区域</span></footer>
+</section>
+<aside>
+<div id="status" role="status"><div class="row"><span id="phase">连接运行器</span><span id="gate">等待</span></div>
+<h1 id="title">准备画面</h1><p id="detail"></p></div>
+<div class="row"><button id="toggle" disabled>开始运行</button><button id="stop" disabled>结束任务</button></div>
+<div id="composer" hidden>
+<h2><label for="text">插话 · 改用新指令</label></h2>
+<textarea id="text" rows="3" maxlength="600" placeholder="例如，点击设置，确认通用"></textarea>
+<button id="send" disabled>替换后续步骤 ↵</button>
+<p id="hint">在当前应用内执行本地中文指令。原计划会中止，验收结果标为需复核。</p>
+</div>
+<p id="notice" role="alert"></p>
+<p id="keys"><kbd>Space</kbd> 暂停或继续　 <kbd>Esc</kbd> 接管<br>仅本机预览 · 关闭页面不会结束任务</p>
+</aside>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id)
+const key = location.hash.slice(1)
+const phases = {ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
+const actions = {tap:'点击', longPress:'长按', scroll:'滚动', swipe:'滑动', type:'输入文字', observe:'持续观察', read:'读取', assert:'断言', done:'核对终态'}
+let state, seq = 0, busy = false, ended = false
+async function request(action, data = {}) {
+  const r = await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},
+    body:JSON.stringify({action,...data}), signal:AbortSignal.timeout(4000)})
+  if(!r.ok) throw Error(String(r.status))
+  return r.json()
+}
+function box(id, rect) {
+  const el=$(id)
+  el.hidden=!rect
+  if(rect) for(const [prop,k] of [['left','x'],['top','y'],['width','width'],['height','height']]) el.style[prop]=rect[k]*100+'%'
+}
+function display(s) {
+  state=s
+  const sent=s.phase==='sent', ready=s.phase==='ready'
+  $('net').textContent='本机已连接'
+  $('counter').textContent='FRAME  '+String(s.seq).padStart(5,'0')
+  box('target',s.target)
+  box('focus',s.focus)
+  $('phase').textContent=phases[s.phase]||s.phase
+  $('gate').textContent=sent?'已派发':s.paused?'门禁关闭':s.pending?'切换中':s.phase==='checking'?'复核中':s.interactive?'自动运行':'观察中'
+  $('title').textContent=s.paused?(ready?'准备就绪':'已接管'):(actions[s.action]||phases[s.phase])
+  $('detail').textContent=sent?'已派发的动作无法撤回，接管将阻止后续动作。':s.pending?'新指令将在安全节点执行。':s.paused?(ready?'确认设备画面后开始。':'可直接操作手机，继续时会重新核对目标。'):s.interactive?'接管可拦住下一次派发，视频会保持连接。':'连续观察期间可随时结束任务。'
+  $('target').dataset.blocked=String(!!s.changed)
+  if(s.changed){
+    $('gate').textContent='拦截 · 画面已变'
+    $('detail').textContent='目标区域发生过变化。旧动作不会派发，可插话改用新指令。'
+  }
+  if(sent&&s.paused)$('title').textContent='已拦住后续动作'
+  $('toggle').hidden=!s.interactive&&!ready
+  $('toggle').textContent=s.paused?(ready?'开始运行':'继续运行'):'暂停并接管'
+  $('toggle').disabled=$('stop').disabled=busy
+  $('composer').hidden=!s.interactive&&!s.replay
+  if(s.replay) {
+    document.querySelector('label').textContent='追问 · 最近 5 秒'
+    $('text').placeholder='刚才回复有跳动吗？'
+    $('send').textContent='请模型回看 ↵'
+    $('hint').textContent=s.answer||'追问和近期选区帧会发给已授权的模型，结果见终端和报告。'
+  }
+  $('send').disabled=busy||s.pending||!$('text').value.trim()
+}
+async function poll(){
+  if(ended)return
+  try {
+    const s=await request('frame',{seq})
+    if(s.image){
+      const img=new Image()
+      img.src='data:image/png;base64,'+s.image
+      await img.decode()
+      $('phone').src=img.src
+      seq=s.seq
+    }
+    display(s)
+    setTimeout(poll,85)
+  } catch(e) {
+    ended=true
+    $('net').textContent='连接已关闭'
+    $('title').textContent=e.message==='403'?'链接无效':'会话已断开'
+    $('detail').textContent='请查看终端中的运行状态和报告。'
+    $('phase').textContent='离线'
+    $('gate').textContent='不可操作'
+    $('screen').hidden=true
+    document.querySelectorAll('button,textarea').forEach(el=>el.disabled=true)
+  }
+}
+async function command(action){
+  if(busy||ended||!state)return
+  busy=true
+  $('notice').textContent=''
+  try {
+    const r=await request(action,['say','question'].includes(action)?{text:$('text').value}:{})
+    if(r.error)$('notice').textContent='指令未接受 · '+r.error
+    else if(['say','question'].includes(action)){ $('text').value=''; $('notice').textContent=action==='say'?'已提交新指令。':'追问已提交。' }
+  } catch { $('notice').textContent='未收到确认，请核对终端状态。' }
+  finally { busy=false }
+}
+$('toggle').onclick=()=>command(state.paused?'resume':'pause')
+$('stop').onclick=()=>command('stop')
+$('text').oninput=()=>{if(state) $('send').disabled=busy||state.pending||!$('text').value.trim()}
+$('text').onfocus=()=>{if(state?.interactive&&!state.paused)command('pause')}
+$('send').onclick=()=>command(state.replay?'question':'say')
+document.addEventListener('keydown',e=>{
+  if(e.repeat||e.isComposing||!state)return
+  if(e.key==='Escape'&&state.interactive)command('pause')
+  if(e.target===$('text')){
+    if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('send').click()}
+  }else if(e.code==='Space'&&!$('toggle').hidden){e.preventDefault();$('toggle').click()}
+})
+poll()
+</script>
+</html>

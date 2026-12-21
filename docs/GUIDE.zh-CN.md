@@ -27,7 +27,7 @@ MVA=./target/release/mobile-visual-agent
 
 看到 `{"steps":3,"valid":true}` 表示程序能读取这份三步用例。此时还没有操作手机。
 
-**没有设备也能试。** 安装带 libx264 的 FFmpeg，执行 `node --test test/cli.test.mjs`。测试通过本地 HTTP 和 TCP 服务把编码视频送入 Rust 运行器，模拟设备控件和模型回复，无需模型密钥。未安装 FFmpeg 时流测试会显示跳过。
+**没有设备也能试。** 安装带 libx264 的 FFmpeg，执行 `node --test test/live.test.mjs`。测试通过本地 HTTP 和 TCP 服务把编码视频送入 Rust 运行器，模拟设备控件和模型回复，无需模型密钥。未安装 FFmpeg 时流测试会显示跳过。
 
 ### 2. 选一台设备
 
@@ -123,7 +123,7 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 
 `--allow-ui` 允许将任务、候选控件、选中状态和操作历史交给助手或模型。只有在 `model` 模式下额外加 `--allow-screen` 才会发送整屏截图，需要支持图片的模型。请使用授权的测试数据和可信服务。
 
-等待 AI 回复时，运行器会监测候选区域。只要采到目标变化，即使后来恢复原样，也会拒绝过期点击。每项任务最多 16 轮，单轮决策上限 45 秒，整体上限 120 秒。更多指令和宿主协议见[任务指南](../TASKS.md)。
+等待 AI 回复时，运行器会监测候选区域。只要采到目标变化，即使后来恢复原样，也会拒绝过期点击。每项任务最多 16 轮，单轮决策上限 45 秒，整体上限 120 秒。更多指令和宿主协议见[任务指南](TASKS.md)。
 
 ## 持续观察
 
@@ -195,7 +195,25 @@ mva_run --case examples/settings.ios.json
 
 要试第二个例子，先手动打开「文件」，再执行 `mva_run --case examples/files.ios.json`。如果使用面板，请先在同一绑定会话里打开目标应用。
 
-**换成自己的应用**时，先打开目标页面，把 `APP` 设为它的 bundle ID 或包名。用 `mva_run --mode inspect --app "$APP"` 读取控件 ID，再按[自定义用例示例](REFERENCE.zh-CN.md#接入自己的应用)编写步骤。当前支持单应用内可识别控件的点击和断言，暂不支持滑动、输入文字或跨应用流程。
+**换成自己的应用**时，先打开目标页面，把 `APP` 设为它的 bundle ID 或包名。用 `mva_run --mode inspect --app "$APP"` 读取控件 ID，再按[自定义用例示例](REFERENCE.zh-CN.md#接入自己的应用)编写步骤。Argent 支持单应用内的长按、滑动、滚动、输入和[联动检查](../examples/linked-content.json)。
+
+## 实时陪看
+
+先安装 FFmpeg，连接 Argent。第一条命令适用于简体中文「设置」首页，第二条需要把 `APP` 和指令换成自己的应用和目标。
+
+```sh
+./target/release/mobile-visual-agent run --companion --case examples/settings.ios.json
+./target/release/mobile-visual-agent run --companion --app "$APP" --task '点击设置，确认通用'
+```
+
+打开终端输出的 **Companion** 链接，确认设备后点「开始运行」。页面只监听本机回环地址，链接含临时控制密钥，请勿分享。预览按需缩放当前整屏，复用运行器的帧缓冲。陪看本身不上传或保存整屏。
+
+- **看动作**　绿框是动作目标，蓝色虚框是观察区域。每次派发前预告 750ms，再复核控件和画面。目标像素发生过变化时会标红，即使画面已经恢复。
+- **接管**　按空格暂停或继续，按 Esc 暂停。直接在手机上操作。暂停期间视频继续，已发出的动作无法撤回，运行超时照常计时。继续时旧目标仍需通过复核。点击「结束任务」取消，关闭网页不会取消任务。
+- **插话**　在输入框写本地指令，例如「点击通用，确认关于本机」。回车替换后续计划，在当前应用内重新定位。旧模型提案不会继续执行。替换指令完成后原任务记为 `review / operator_redirect`，失败仍会报告。输入框使用[本地指令语法](TASKS.md)，不会把替换指令发送给模型。
+- **纯观察**　`ask --companion` 和 `observe --live --companion` 沿用原有模型授权。观察开始后可以追问最近 5 秒的画面，问题和选区帧发给已配置的模型。此时可结束观察，不能从页面下发手机动作。
+
+`run` 和 `ask` 的陪看默认使用实时流，也可以按命令支持范围指定 `--stream-url`。仅支持前台会话，不支持后台提交、T3 面板或批量测试。任务结束后本机链接失效，结果以终端和 HTML 报告为准。
 
 ## 实时视频流
 
@@ -210,7 +228,7 @@ mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expe
 
 运行器持续解码，在本地保留最近 8 帧。推理期间逐帧检查候选控件，目标即使只闪变一帧又恢复，也会拒绝旧点击。模型按决策轮次接收已授权的信息。点击发出后，观察任务可以在设备回执到达前记录画面变化。
 
-**一次实际运行的输出**来自[本机回环测试](../test/cli.test.mjs)，输入是合成 MJPEG。测试把点击回执延迟 900 毫秒，画面在第 17 帧回退，第 18 帧恢复。最终控件正确，运行器仍判定失败。时间从本机收到首帧起算。
+**一次实际运行的输出**来自[本机回环测试](../test/live.test.mjs)，输入是合成 MJPEG。测试把点击回执延迟 900 毫秒，画面在第 17 帧回退，第 18 帧恢复。最终控件正确，运行器仍判定失败。时间从本机收到首帧起算。
 
 ```json
 {"stream":{"buffered":8,"capacity":8,"error":null,"frames":60,"keyframes":4,"latestKeyframe":18,
@@ -220,13 +238,13 @@ mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expe
 
 ## 视觉检查
 
-固定用例中的点击可加 `"watch": true`。运行器逐帧裁出原目标区域，从首次出现最终样式开始检查两秒。普通 `--task` 会在点击前复核目标，不执行这项点击后断言。
+固定用例中的点击可加 `"watch": true`。运行器逐帧裁出原目标区域，从首次出现最终样式开始检查两秒。`--task` 可在动作后写「观察body变化」，独立跟踪标识为 body 的正文，详见[任务指南](TASKS.md)。
 
 - **失败**　采样中出现原来的样式，或控件断言失败。
 - **需复核**　画面变化不明确、采样覆盖不足，或取图间隔、解码交付间隔、解码延迟超过 250 毫秒。
 - **通过**　控件断言成立，采样覆盖完整窗口，且未检测到回退。
 
-在 Rust 版的[模拟器实测](../VERIFICATION.md)中，每个受观察的步骤在两秒内采到 17～20 帧。两次采样之间的短暂变化可能漏检。持续动画、遮挡和布局移动也可能让结果难以判定。
+在 Rust 版的[模拟器实测](VERIFICATION.md)中，每个受观察的步骤在两秒内采到 17～20 帧。两次采样之间的短暂变化可能漏检。持续动画、遮挡和布局移动也可能让结果难以判定。
 
 ## 报告与持续集成
 
@@ -284,11 +302,15 @@ CLI 退出时会用原会话释放指定设备。`report.json` 中的 `localLock
 "$MVA" run --app com.apple.Preferences --task "打开通用" --live
 ```
 
+**服务与签名**　CLI 保留 `ARGENT_TOOLS_URL`、`argent link` 和云端配置。默认复用通过 `argent server start` 手动启动的本机回环服务，认证信息随服务读取。若有多个常驻服务，CLI 返回 `ambiguous_argent_server`，请用 `ARGENT_TOOLS_URL` 和对应的 `ARGENT_AUTH_TOKEN` 指定一个。
+
+没有常驻服务时，项目自带的 Argent 可自动启动。在多签名团队的 Mac 上，可在 `~/.argent/mobile-visual-agent.env` 写一行 `ARGENT_IOS_TEAM_ID=你的十位团队ID`。只读取这一项，终端环境变量优先。设置了 `ARGENT_HOME_DIR` 时将文件放在该目录。已运行的服务不会重新加载签名环境。若需更换团队，等任务结束后，用启动该服务的 Argent 安装执行 `argent server stop`，再带上正确的 `ARGENT_IOS_TEAM_ID` 启动。
+
 自然语言导航需要 `--app <bundle-id> --allow-ui --allow-actions`。测试集沿用 `test ... --app <bundle-id> --live`。先用 `inspect` 核对真机控件名和 ID。Argent 0.38.0 的真机接口提供格式化的 XCTest 快照，无法保证与模拟器的控件和弹窗信息完全一致。
 
 取流工具按设备名识别屏幕。同名手机请先重命名或断开其他设备。页面静止时可能没有新帧，运行器保留实际采样间隔，画面不足时给出 `review`。固定用例的 `--live` 和 `--video` 不能同时占用真机采集通道。持续观察可用 `MVA_VIDEO=1` 从同一视频流保存选区录像。
 
-[验证记录](../VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机取流和操作、真实远程模型推理、云设备和其他系统语言尚未实测。
+[验证记录](VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机取流和操作、真实远程模型推理、云设备和其他系统语言尚未实测。
 
 ## 继续使用
 

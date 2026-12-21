@@ -174,7 +174,13 @@ export function argent(device, client = createArgentClient()) {
       const nodes = []
       function visit(n) {
         if (n.hidden || n.covered || n.password) return
-        nodes.push({ ...n, kind: n.type ?? n.role })
+        const kind = n.type ?? n.role
+        if (n.editable || kind?.endsWith('EditText')) {
+          nodes.push({ kind, role: n.role, identifier: n.identifier, frame: n.frame, disabled: n.disabled,
+            editable: true, focused: !!n.focused })
+          return
+        }
+        nodes.push({ ...n, kind })
         n.children.forEach(visit)
       }
       tree.roots.forEach(visit)
@@ -190,6 +196,29 @@ export function argent(device, client = createArgentClient()) {
     async stop(signal) {
       const result = await tool('screen-recording-stop', signal)
       return { path: result.video, remove: ownArtifact(result.video), warning: !!result.warning || !!result.trimmedMs }
+    },
+    async perform({ action, direction, text }, { x, y, width, height }, signal) {
+      if (action === 'type') {
+        const result = await tool('keyboard', signal, { text })
+        if (result.typed !== text || result.reactivated) throw Error('input_unconfirmed')
+        return
+      }
+      const cx = x + width / 2, cy = y + height / 2
+      if (action === 'longPress') {
+        const result = await tool('gesture-custom', signal, { events: [
+          { type: 'Down', x: cx, y: cy, delayMs: 0 }, { type: 'Up', x: cx, y: cy, delayMs: 800 }
+        ] })
+        if (result.events !== 2 || result.held || result.reactivated) throw Error('long_press_unconfirmed')
+        return
+      }
+      if (action !== 'swipe' && action !== 'scroll') throw Error('unsupported_action')
+      const [dx, dy] = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[direction]
+      const result = await tool('gesture-swipe', signal, {
+        fromX: cx - dx * width * 0.3, fromY: cy - dy * height * 0.3,
+        toX: cx + dx * width * 0.3, toY: cy + dy * height * 0.3,
+        durationMs: 350, momentum: action === 'swipe'
+      })
+      if (!result.swiped || result.reactivated) throw Error('swipe_unconfirmed')
     },
     async tap({ x, y, width, height }, signal) {
       const result = await tool('gesture-tap', signal, { x: x + width / 2, y: y + height / 2 })

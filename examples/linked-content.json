@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Check the body of the second card",
+  "app": "org.example.reader",
+  "steps": [
+    {
+      "longPress": { "contains": "Hello", "nth": 2, "within": { "id": "feed" } },
+      "expect": [{ "label": "翻译" }]
+    },
+    {
+      "tap": { "label": "翻译" },
+      "watch": { "target": { "id": "body", "within": { "id": "card-2" } }, "text": "你好" },
+      "expect": [{ "label": "查看原文", "within": { "id": "card-2" } }]
+    },
+    {
+      "tap": { "label": "查看原文", "within": { "id": "card-2" } },
+      "watch": { "target": { "id": "body", "within": { "id": "card-2" } }, "expect": "restored", "text": "Hello" },
+      "expect": [{ "label": "查看译文", "within": { "id": "card-2" } }]
+    }
+  ]
+}
