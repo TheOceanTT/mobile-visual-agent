@@ -4,6 +4,8 @@
 
 Control a phone with a natural-language task or run regression tests from Excel. Catch brief UI reversals after taps and inspect failed frames in an HTML report.
 
+![Synthetic MJPEG test report showing a one-frame reversal at 283 ms and three case outcomes](docs/images/runtime.svg)
+
 [Excel template](examples/suite.xlsx) · [CSV](examples/suite.csv) · [Markdown](examples/suite.md) · [Full guide](docs/GUIDE.md)
 
 ## Quick start

@@ -4,6 +4,8 @@
 
 用一句话操作手机，或用 Excel 批量跑回归测试。运行器能捕捉点击后短暂闪回的画面，生成带失败帧的 HTML 报告。
 
+![合成 MJPEG 回环测试报告，48 帧中第 6 帧闪回，三条用例分别失败、通过、需复核](docs/images/runtime.zh-CN.svg)
+
 [Excel 模板](examples/suite.xlsx) · [CSV](examples/suite.csv) · [Markdown](examples/suite.md) · [完整指南](docs/GUIDE.zh-CN.md)
 
 ## 快速开始

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 570" width="1200" height="570" role="img" aria-labelledby="title desc" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<title id="title">Frame 6 reverted. The next frame recovered.</title>
+<desc id="desc">Local synthetic MJPEG run. TC001 failed at 283 ms, TC002 passed, TC003 needs review due to missing samples.</desc>
+<defs>
+<linearGradient id="bg" x2=".98" y2=".35">
+<stop stop-color="#101b31"/>
+<stop offset="1" stop-color="#0b1423"/>
+</linearGradient>
+</defs>
+<rect x="0" y="0" width="1200" height="570" rx="22" fill="url(#bg)"/>
+<rect x="49" y="35" width="5" height="14" rx="2.5" fill="#60e2bf"/>
+<rect x="57" y="29" width="5" height="26" rx="2.5" fill="#60e2bf"/>
+<rect x="65" y="32.5" width="5" height="19" rx="2.5" fill="#60e2bf"/>
+<rect x="73" y="37" width="5" height="10" rx="2.5" fill="#60e2bf"/>
+<text x="96" y="50" font-size="20" fill="#60e2bf" font-weight="650" text-anchor="start" letter-spacing="1.4">RUN REPORT   /   TC001</text>
+<text x="1150" y="50" font-size="20" fill="#aabbd1" font-weight="450" text-anchor="end" >Local loopback · Synthetic MJPEG</text>
+<text x="49" y="111" font-size="39" fill="#f3f7fd" font-weight="680" text-anchor="start" >Frame 6 reverted. The next frame recovered.</text>
+<text x="1150" y="108" font-size="23" fill="#aabbd1" font-weight="550" text-anchor="end" >48 samples</text>
+<path d="M49 197L1151 197" stroke="#32455c" stroke-width="1.4"/>
+<rect x="51" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="74" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="97" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="120" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="144" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="168" y="203" width="14" height="33" rx="4" fill="#ff8879"/>
+<rect x="190" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="213" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="236" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="259" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="282" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="305" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="328" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="352" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="374" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="397" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="420" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="443" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="466" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="489" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="512" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="535" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="558" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="582" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="605" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="628" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="651" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="674" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="697" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="720" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="743" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="766" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="789" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="812" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="835" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="858" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="881" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="904" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="927" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="951" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="974" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="997" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1020" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1043" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1068" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1089" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1112" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<rect x="1135" y="143" width="14" height="47" rx="4" fill="#60e2bf"/>
+<path d="M175 246v8h36" stroke="#ff8879" stroke-width="2.5" fill="none"/>
+<text x="222" y="262" font-size="22" fill="#ff8879" font-weight="640" text-anchor="start" >283 ms · reverted</text>
+<text x="450" y="262" font-size="22" fill="#60e2bf" font-weight="620" text-anchor="start" >338 ms · recovered</text>
+<text x="50" y="231" font-size="19" fill="#aabbd1" font-weight="500" text-anchor="start" >0 ms</text>
+<text x="1150" y="231" font-size="19" fill="#aabbd1" font-weight="500" text-anchor="end" >2633 ms</text>
+<path d="M50 299L1150 299" stroke="#2b3c53" stroke-width="1.4"/>
+<text x="50" y="340" font-size="20" fill="#aabbd1" font-weight="500" text-anchor="start" >Case</text>
+<text x="245" y="340" font-size="20" fill="#aabbd1" font-weight="500" text-anchor="start" >Result</text>
+<text x="465" y="340" font-size="20" fill="#aabbd1" font-weight="500" text-anchor="start" >Observation</text>
+<text x="860" y="340" font-size="20" fill="#aabbd1" font-weight="500" text-anchor="start" >Reset</text>
+<text x="1150" y="340" font-size="20" fill="#aabbd1" font-weight="500" text-anchor="end" >Duration</text>
+<path d="M50 358L1150 358" stroke="#243349" stroke-width="1.2"/>
+<text x="50" y="397" font-size="23" fill="#f3f7fd" font-weight="620" text-anchor="start" >TC001</text>
+<circle cx="252" cy="389" r="6.5" fill="#ff8879"/>
+<text x="273" y="397" font-size="23" fill="#ff8879" font-weight="620" text-anchor="start" >Failed</text>
+<text x="465" y="397" font-size="23" fill="#dae4f1" font-weight="500" text-anchor="start" >Target briefly reverted</text>
+<path d="M861 388l6 6 13-15" stroke="#60e2bf" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="891" y="397" font-size="22" fill="#dae4f1" font-weight="500" text-anchor="start" >Passed</text>
+<text x="1150" y="397" font-size="22" fill="#f3f7fd" font-weight="500" text-anchor="end" >3469 ms</text>
+<path d="M50 421L1150 421" stroke="#243349" stroke-width="1.2"/>
+<text x="50" y="460" font-size="23" fill="#f3f7fd" font-weight="620" text-anchor="start" >TC002</text>
+<circle cx="252" cy="452" r="6.5" fill="#60e2bf"/>
+<text x="273" y="460" font-size="23" fill="#60e2bf" font-weight="620" text-anchor="start" >Passed</text>
+<text x="465" y="460" font-size="23" fill="#dae4f1" font-weight="500" text-anchor="start" >UI assertion passed</text>
+<path d="M861 451l6 6 13-15" stroke="#60e2bf" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="891" y="460" font-size="22" fill="#dae4f1" font-weight="500" text-anchor="start" >Passed</text>
+<text x="1150" y="460" font-size="22" fill="#f3f7fd" font-weight="500" text-anchor="end" >221 ms</text>
+<path d="M50 484L1150 484" stroke="#243349" stroke-width="1.2"/>
+<text x="50" y="523" font-size="23" fill="#f3f7fd" font-weight="620" text-anchor="start" >TC003</text>
+<circle cx="252" cy="515" r="6.5" fill="#ffd17c"/>
+<text x="273" y="523" font-size="23" fill="#ffd17c" font-weight="620" text-anchor="start" >Review</text>
+<text x="465" y="523" font-size="23" fill="#dae4f1" font-weight="500" text-anchor="start" >No white-screen samples</text>
+<path d="M861 514l6 6 13-15" stroke="#60e2bf" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="891" y="523" font-size="22" fill="#dae4f1" font-weight="500" text-anchor="start" >Passed</text>
+<text x="1150" y="523" font-size="22" fill="#f3f7fd" font-weight="500" text-anchor="end" >222 ms</text>
+</svg>
