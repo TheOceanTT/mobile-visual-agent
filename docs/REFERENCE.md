@@ -52,7 +52,7 @@ Tasks and JSON scenarios require identifiable controls in one app. They do not s
 
 ### Continuous capture
 
-Use one source for foreground tasks or scenarios, or submitted scenarios. These examples use the quick start's `mva_run`. Install FFmpeg and use the full screen of the selected device in the same orientation as its UI tree.
+Use one source for foreground tasks or scenarios, or submitted scenarios. These examples use the [user guide’s `mva_run` function](GUIDE.md#quick-start). Install FFmpeg and use the full screen of the selected device in the same orientation as its UI tree.
 
 ```sh
 mva_run --live --case examples/settings.ios.json

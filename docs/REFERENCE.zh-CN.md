@@ -52,7 +52,7 @@
 
 ### 持续取帧
 
-在 `run` 的自然语言任务或固定用例、`submit` 的固定用例上，选择一种方式。下面的命令沿用入门指南里的 `mva_run`。先安装 FFmpeg，确保输入为当前设备的完整屏幕，方向与控件树一致。
+在 `run` 的自然语言任务或固定用例、`submit` 的固定用例上，选择一种方式。下面的命令沿用[使用指南](GUIDE.zh-CN.md#快速开始)里的 `mva_run`。先安装 FFmpeg，确保输入为当前设备的完整屏幕，方向与控件树一致。
 
 ```sh
 mva_run --live --case examples/settings.ios.json
