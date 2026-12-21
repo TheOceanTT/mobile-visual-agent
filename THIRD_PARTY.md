@@ -12,6 +12,6 @@ The [Rust manifest](Cargo.toml) lists the runtime dependencies, including Tokio,
 
 Use the upstream installers. Do not redistribute Argent device executables, dynamic libraries or Argent Cloud binaries as part of a release, container image or dependency cache without separate authorization. Review the exact version's terms before distributing bundled software.
 
-The T3 Device panel and its bound agent-device runner are optional external tools. Video analysis calls a separately installed [FFmpeg](https://ffmpeg.org/legal.html) executable. The local command parser does not call an AI service. Host and remote model modes rely on the user’s chosen provider and its data-handling terms.
+The T3 Device panel and its bound agent-device runner are optional external tools. Live stream decoding and recorded video analysis call a separately installed [FFmpeg](https://ffmpeg.org/legal.html) executable. The local command parser does not call an AI service. Host and remote model modes rely on the user’s chosen provider and its data-handling terms.
 
 Use only authorized test devices. Never commit recordings, task reports, local configuration, account data or service credentials. Keep model endpoints, worker configuration and scenarios under your control. In particular, review actions and destinations before running third-party input.

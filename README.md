@@ -4,11 +4,7 @@
 
 Run a task from your computer to tap controls, read text and navigate back on a test device. For repeatable checks, run a scenario that catches brief UI reversals even when the last frame looks right. No changes to the app are required.
 
-**Try reading the iOS version first.** This illustration follows the Simplified Chinese Settings app. Orange dots show taps, green outlines mark the targets, and the runner goes back twice after reading the version.
-
-![Tap General in Settings, open About, read iOS 26.5 and return to the Settings home screen](docs/images/settings-walkthrough.svg)
-
-[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
+[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Live video](#live-video) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
 
 ## Quick start
 
@@ -33,7 +29,7 @@ MVA=./target/release/mobile-visual-agent
 
 Expect `{"steps":3,"valid":true}`. This confirms that the runner can parse the three-step scenario. No device has been touched.
 
-**No device available?** Run `node --test test/cli.test.mjs`. Four integration tests drive the Rust CLI against local stand-ins for the device and model services. They exercise taps, screenshots, reports and cancellation using synthetic images. Look for `pass 4` and `fail 0`. No API key is needed.
+**No device available?** Install FFmpeg with libx264, then run `node --test test/cli.test.mjs`. Local HTTP and TCP servers feed encoded video to the Rust CLI and simulate device controls and model responses. No API key is needed. Streaming tests are marked skipped if FFmpeg is missing.
 
 ### 2. Choose a device
 
@@ -135,15 +131,30 @@ For the second example, open Files first, then run `mva_run --case examples/file
 
 **To test your app**, open the target page and set `APP` to its bundle ID or package name. Run `mva_run --mode inspect --app "$APP"` for control IDs, then follow the [custom scenario example](docs/REFERENCE.md#add-your-own-app). Scenarios support taps and assertions on identifiable controls in one app. Swipes, text entry and cross-app flows are not supported.
 
+## Live video
+
+With local Argent set up as above and FFmpeg installed, open the Simplified Chinese Settings home screen and run either command. Check that `ffmpeg -version` works in the same shell.
+
+```sh
+mva_run --live --case examples/settings.ios.json
+mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expect 通用
+```
+
+`--live` discovers the Argent preview stream by device ID. With a T3 panel or a separate video source, use [`--stream-url`](docs/REFERENCE.md#capture-and-video) for MJPEG or H.264 from the same device. Omitting both flags keeps screenshot mode. A lost stream stops new actions and reports an error.
+
+The runtime continuously decodes frames and keeps the latest eight. While a decision is pending it checks each candidate region on every frame. A one-frame change invalidates the affected tap even if the region recovers. The model receives authorized inputs once per decision. Watched taps can capture transitions before the device acknowledges the action.
+
+**Actual output from a [loopback run](test/cli.test.mjs)** with synthetic MJPEG and a 900 ms tap acknowledgment delay is shown below. Frame 17 reverted and frame 18 recovered. The final UI assertion succeeded, but the visual check failed. Times start at the first locally decoded frame.
+
+```json
+{"stream":{"buffered":8,"capacity":8,"error":null,"frames":60,"keyframes":4,"latestKeyframe":18,
+"recentKeyframes":[{"ms":0,"seq":1},{"ms":612,"seq":12},{"ms":892,"seq":17},{"ms":948,"seq":18}],
+"source":"mpjpeg"},"monitored":8,"verdict":"visual_reverted"}
+```
+
 ## Visual checks
 
-Imagine Browse briefly loses its selection, then looks correct again. A final-state assertion alone would miss it. Add `"watch": true` to a tap in a fixed scenario to check the transition. A plain `--task` does not perform this check.
-
-![Both runs end selected. A single unselected sample at 900 ms fails the second run.](docs/images/watch.svg)
-
-In this [synthetic test](src/visual.rs), the folders represent samples taken 100 ms apart. Both rows end with a selected tab. In the second row, the outline at 900 ms marks the one sample that returned to the old state and failed the test.
-
-For a watched tap, the runtime samples screenshots and compares the original target region with its appearance before and after the action. The two-second window starts at the first sample matching the final appearance.
+Add `"watch": true` to a tap in a fixed scenario. The runtime crops the original target region from each sample and checks two seconds starting at the first match with the final appearance. Plain `--task` validates the target before a tap and omits this post-tap assertion.
 
 - **Fail** if a sample returns to the original appearance or the UI assertions fail.
 - **Review** if the transition is ambiguous, coverage is too short, or sampling gaps, delivery gaps or decoding lag exceed 250 ms.

@@ -1,7 +1,7 @@
 use crate::{
     driver::{Driver, Node, text},
     planner::{Planner, Proposal, decide},
-    visual::{decode, hash},
+    visual::{decode, hash, png},
 };
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
@@ -80,24 +80,35 @@ async fn page(driver: &mut Driver, app: &str) -> Result<Page> {
 }
 struct Snapshot {
     page: Page,
-    bytes: Vec<u8>,
-    image: image::RgbaImage,
+    bytes: Option<Vec<u8>>,
+    image: std::sync::Arc<image::RgbaImage>,
 }
-async fn observe(driver: &mut Driver, app: &str) -> Result<Snapshot> {
+async fn observe(driver: &mut Driver, app: &str, arm: bool) -> Result<Snapshot> {
     let before = page(driver, app).await?;
-    let bytes = driver.capture().await?;
+    let (bytes, image) = if driver.live.is_some() {
+        let regions = arm.then(|| {
+            before
+                .nodes
+                .iter()
+                .zip(&before.items)
+                .filter(|(_, item)| item["tappable"] == true)
+                .filter_map(|(n, _)| n.frame)
+                .collect()
+        });
+        (None, driver.image(regions).await?)
+    } else {
+        let bytes = driver.capture().await?;
+        let img = std::sync::Arc::new(decode(&bytes)?);
+        (Some(bytes), img)
+    };
     let page = page(driver, app).await?;
     ensure!(before.items == page.items, "unstable_page");
     ensure!(!page.items.is_empty(), "no_visible_nodes");
-    Ok(Snapshot {
-        page,
-        image: decode(&bytes)?,
-        bytes,
-    })
+    Ok(Snapshot { page, image, bytes })
 }
 impl Snapshot {
     async fn fresh(&self, driver: &mut Driver, app: &str, index: usize) -> Result<Node> {
-        let now = observe(driver, app).await?;
+        let now = observe(driver, app, false).await?;
         ensure!(self.page.items == now.page.items, "stale_target");
         let old = &self.page.nodes[index];
         let new = &now.page.nodes[index];
@@ -105,7 +116,11 @@ impl Snapshot {
         ensure!(
             old.frame == new.frame
                 && value(old) == value(new)
-                && rect.crop(&self.image)? == rect.crop(&now.image)?,
+                && if driver.live.is_some() {
+                    !rect.changed(&self.image, &now.image)?
+                } else {
+                    rect.crop(&self.image)? == rect.crop(&now.image)?
+                },
             "stale_target"
         );
         Ok(new.clone())
@@ -258,13 +273,21 @@ impl Task<'_> {
     ) -> Result<Value> {
         let proposal = Proposal {
             input: json!({"task":self.task,"history":history,"nodes":s.page.items}),
-            image: self.screen.then(|| s.bytes.clone()),
+            image: if self.screen {
+                Some(match &s.bytes {
+                    Some(bytes) => bytes.clone(),
+                    None => png(&s.image)?,
+                })
+            } else {
+                None
+            },
             instruction: None,
             turn: history.len() + 1,
         };
         let mut changed = vec![false; s.page.items.len()];
         let mut hashes = vec![None; changed.len()];
-        let v = decide(
+        let start = d.live.as_ref().map(|l| l.seq());
+        let result = decide(
             d,
             &self.planner,
             proposal,
@@ -287,7 +310,11 @@ impl Task<'_> {
             |_| Ok(()),
             self.app,
         )
-        .await?;
+        .await;
+        if let (Some(start), Some(live)) = (start, &d.live) {
+            step["monitored"] = json!(live.seq().saturating_sub(start));
+        }
+        let v = result?;
         if v["action"] == "tap"
             && let Some(i) = v["ref"].as_u64().and_then(|r| r.checked_sub(1))
             && changed.get(i as usize) == Some(&true)
@@ -340,7 +367,7 @@ impl Task<'_> {
         }
         while history.len() < 16 {
             let step = crate::begin_step(report);
-            let s = observe(d, self.app).await?;
+            let s = observe(d, self.app, true).await?;
             let items = &s.page.items;
             let decision = if let Some(cmds) = &cmds {
                 local(cmds.get(history.len()), items)?
@@ -390,7 +417,12 @@ impl Task<'_> {
                         ensure!(!result.is_empty(), "no_readable_value");
                         readings.push(json!({"label":if label.is_empty(){text(item,"id")}else{label},"value":result}));
                     }
-                    "tap" => self.click(d, &s, &node, step).await?,
+                    "tap" => {
+                        if let Some(live) = &d.live {
+                            live.gate.check(node.frame.unwrap())?;
+                        }
+                        self.click(d, &s, &node, step).await?
+                    }
                     _ => {}
                 }
                 history.push(json!({"action":action,"label":item["label"],"id":item["id"]}));

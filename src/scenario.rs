@@ -148,8 +148,12 @@ impl ScenarioRun<'_> {
             }
         }
     }
-    async fn observe(&mut self, sel: &Selector) -> Result<(Node, image::RgbaImage)> {
-        let img = decode(&self.driver.capture().await?)?;
+    async fn observe(
+        &mut self,
+        sel: &Selector,
+        arm: Option<Rect>,
+    ) -> Result<(Node, image::RgbaImage)> {
+        let img = self.driver.image(arm.map(|r| vec![r])).await?;
         let node = sel.target(&self.driver.nodes(self.app).await?)?;
         let patch = node.frame.unwrap().crop(&img)?;
         Ok((node, patch))
@@ -169,8 +173,11 @@ impl ScenarioRun<'_> {
             });
         };
         step["action"] = json!("tap");
-        sel.target(&self.driver.nodes(self.app).await?)?;
-        let (initial, before) = self.observe(sel).await?;
+        let first = sel.target(&self.driver.nodes(self.app).await?)?;
+        let (initial, before) = self.observe(sel, first.frame).await?;
+        if self.driver.live.is_some() {
+            verify_target(&first, &initial)?;
+        }
         let rect = initial.frame.unwrap();
         step["before"] = json!(hash(&before));
         if !matches!(self.planner, Planner::Local) {
@@ -184,7 +191,8 @@ impl ScenarioRun<'_> {
                 image: Some(png(&before)?),
                 turn: 0,
             };
-            let choice = decide(
+            let start = self.driver.live.as_ref().map(|l| l.seq());
+            let result = decide(
                 self.driver,
                 &self.planner,
                 proposal,
@@ -196,7 +204,11 @@ impl ScenarioRun<'_> {
                 |nodes| verify_target(&initial, &sel.target(nodes)?),
                 self.app,
             )
-            .await?;
+            .await;
+            if let (Some(start), Some(live)) = (start, &self.driver.live) {
+                step["monitored"] = json!(live.seq().saturating_sub(start));
+            }
+            let choice = result?;
             ensure!(choice == "tap", "proposal_refused");
         }
         let watched = spec.watch == Some(true);
@@ -205,8 +217,12 @@ impl ScenarioRun<'_> {
             self.driver.call("start", Value::Null).await?;
         }
         let result = async {
-            let (current, patch) = self.observe(sel).await?;
-            ensure!(before == patch, "stale_target");
+            let (current, patch) = self.observe(sel, None).await?;
+            if let Some(live) = &self.driver.live {
+                live.gate.check(rect)?;
+            } else {
+                ensure!(before == patch, "stale_target");
+            }
             verify_target(&initial, &current)?;
             let mut watch = Watch::new(&before, rect);
             if watched {
@@ -214,7 +230,38 @@ impl ScenarioRun<'_> {
             }
             self.driver.checkpoint().await?;
             step["receipt"] = json!("unknown");
-            if watched && self.driver.batch {
+            if let Some(live) = &self.driver.live
+                && watched
+            {
+                step["source"] = json!("video-stream");
+                let mut cursor = live.seq();
+                let collect = async {
+                    let mut start = None;
+                    loop {
+                        let frame = live.after(cursor).await?;
+                        cursor = frame.seq;
+                        let elapsed = frame.received - *start.get_or_insert(frame.received);
+                        watch.receive_image(&frame.pixels, frame.received, step, self.evidence)?;
+                        let item = step["live"].as_array_mut().unwrap().last_mut().unwrap();
+                        item["sourceSeq"] = json!(frame.seq);
+                        item["keyframe"] = json!(frame.key);
+                        publish(step)?;
+                        if elapsed >= 2600 {
+                            break;
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                // 即便设备的点击回执很慢，观察窗口也必须从派发时开始。
+                let dispatch = async {
+                    self.driver.tap(&current).await?;
+                    Ok::<_, anyhow::Error>(live.seq())
+                };
+                let (action, observations) = tokio::join!(dispatch, collect);
+                step["ackSourceSeq"] = json!(action?);
+                step["receipt"] = json!("acknowledged");
+                observations?;
+            } else if watched && self.driver.batch {
                 step["source"] = json!("runner-batch");
                 self.driver
                     .stream(Some(current.get("ref")), |bytes, t| {
@@ -226,7 +273,7 @@ impl ScenarioRun<'_> {
                 self.driver.tap(&current).await?;
             }
             step["receipt"] = json!("acknowledged");
-            if watched && !self.driver.batch {
+            if watched && self.driver.live.is_none() && !self.driver.batch {
                 step["source"] = json!("screenshots");
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_millis(2600) {
@@ -240,7 +287,7 @@ impl ScenarioRun<'_> {
                 return Ok(false);
             }
             if watched {
-                let img = decode(&self.driver.capture().await?)?;
+                let img = self.driver.image(None).await?;
                 if !self.matches(spec).await? {
                     return Ok(false);
                 }

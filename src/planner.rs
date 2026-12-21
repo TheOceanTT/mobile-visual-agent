@@ -126,6 +126,13 @@ pub async fn decide(
             }
             Planner::Local => bail!("invalid_planner"),
         };
+        if let (Some(live), Some(p)) = (&driver.live, &mut pending) {
+            // 观测线程负责逐帧检查，无需让推理任务轮询驱动。
+            return tokio::select! {
+                e=live.failure()=>Err(e),
+                result=&mut p.0=>result?,
+            };
+        }
         loop {
             if let Some(p) = &mut pending {
                 tokio::select! {

@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::process::Command;
 
+const CHANNEL_DELTA: u8 = 24;
+
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Rect {
     pub x: f64,
@@ -26,7 +28,7 @@ impl Rect {
             && self.x + self.width <= 1.
             && self.y + self.height <= 1.
     }
-    pub fn crop(self, img: &RgbaImage) -> Result<RgbaImage> {
+    fn bounds(self, img: &RgbaImage) -> Result<(u32, u32, u32, u32)> {
         ensure!(self.valid(), "invalid_bounds");
         let w = img.width() as f64;
         let h = img.height() as f64;
@@ -35,6 +37,26 @@ impl Rect {
         let width = ((self.x + self.width) * w).ceil() as u32 - x;
         let height = ((self.y + self.height) * h).ceil() as u32 - y;
         ensure!(width > 0 && height > 0, "invalid_bounds");
+        Ok((x, y, width, height))
+    }
+    pub fn changed(self, a: &RgbaImage, b: &RgbaImage) -> Result<bool> {
+        ensure!(a.dimensions() == b.dimensions(), "geometry_changed");
+        let (x, y, width, height) = self.bounds(a)?;
+        for row in y..y + height {
+            let start = ((row * a.width() + x) * 4) as usize;
+            let end = start + width as usize * 4;
+            if a.as_raw()[start..end]
+                .chunks_exact(4)
+                .zip(b.as_raw()[start..end].chunks_exact(4))
+                .any(|(l, r)| (0..3).any(|i| l[i].abs_diff(r[i]) >= CHANNEL_DELTA))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub fn crop(self, img: &RgbaImage) -> Result<RgbaImage> {
+        let (x, y, width, height) = self.bounds(img)?;
         Ok(image::imageops::crop_imm(img, x, y, width, height).to_image())
     }
 }
@@ -56,12 +78,12 @@ pub fn now() -> i64 {
         .as_millis() as i64
 }
 
-fn difference(a: &RgbaImage, b: &RgbaImage) -> Result<f64> {
+pub fn difference(a: &RgbaImage, b: &RgbaImage) -> Result<f64> {
     ensure!(a.dimensions() == b.dimensions(), "geometry_changed");
     let changed = a
         .pixels()
         .zip(b.pixels())
-        .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) >= 24))
+        .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) >= CHANNEL_DELTA))
         .count();
     Ok(changed as f64 / (a.width() as f64 * a.height() as f64))
 }
@@ -132,7 +154,16 @@ impl<'a> Watch<'a> {
         step: &mut Value,
         evidence: Option<&Path>,
     ) -> Result<()> {
-        let patch = self.rect.crop(&decode(bytes)?)?;
+        self.receive_image(&decode(bytes)?, written, step, evidence)
+    }
+    pub fn receive_image(
+        &mut self,
+        img: &RgbaImage,
+        written: i64,
+        step: &mut Value,
+        evidence: Option<&Path>,
+    ) -> Result<()> {
+        let patch = self.rect.crop(img)?;
         let origin = *self.origin.get_or_insert(written);
         let ms = written - origin;
         let decoded = now() - origin;

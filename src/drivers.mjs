@@ -2,6 +2,7 @@ import { runnerBurst } from './frames.mjs'
 import { execFile } from 'node:child_process'
 import { readFile, unlink } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { createArgentClient } from '@swmansion/argent/client'
 
@@ -20,6 +21,29 @@ async function takePng(path, remove) {
   }
 }
 
+// Argent 0.38 的公开客户端不返回预览地址。只查询已完成设备探测的本地服务。
+async function previewUrl(device, signal) {
+  let base = process.env.ARGENT_TOOLS_URL
+  if (!base) {
+    const cli = fileURLToPath(import.meta.resolve('@swmansion/argent/dist/cli'))
+    const { stdout } = await execute(process.execPath, [cli, 'server', 'status', '--json'], { signal })
+    const status = JSON.parse(stdout)
+    if (!status.running || !Number.isInteger(status.port)) throw Error('argent_server_unavailable')
+    base = 'http://127.0.0.1:' + status.port
+  }
+  const url = new URL(base)
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+    url.username || url.password || url.search || url.hash) throw Error('local_argent_required')
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/preview/simulator-server/' + encodeURIComponent(device)
+  const res = await fetch(url, { signal, redirect: 'error', headers: process.env.ARGENT_AUTH_TOKEN
+    ? { Authorization: 'Bearer ' + process.env.ARGENT_AUTH_TOKEN } : {} })
+  if (!res.ok) throw Error('argent_preview_unavailable')
+  const data = await res.json()
+  if (data.udid !== device) throw Error('wrong_stream_device')
+  if (data.panel?.panelSource === 'unknown' || !data.streamUrl) throw Error('argent_preview_unavailable')
+  return data.streamUrl
+}
+
 export function argent(device, client = createArgentClient()) {
   async function tool(name, signal, args = {}) {
     signal.throwIfAborted()
@@ -35,6 +59,9 @@ export function argent(device, client = createArgentClient()) {
       if (matches.length !== 1) throw Error('device_unavailable')
       const { platform, kind, state } = matches[0]
       return { platform, kind, state, automation: platform === 'android' || (platform === 'ios' && kind === 'simulator') }
+    },
+    streamUrl(signal) {
+      return previewUrl(device, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
     },
     open(app, signal) {
       return tool('launch-app', signal, { bundleId: app })

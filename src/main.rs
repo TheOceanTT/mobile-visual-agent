@@ -1,4 +1,5 @@
 mod driver;
+mod live;
 mod matrix;
 mod planner;
 mod scenario;
@@ -57,6 +58,13 @@ struct Options {
     device: String,
     #[arg(long)]
     panel: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["panel", "stream_url"], help = "Discover the selected device's live stream through local Argent")]
+    live: bool,
+    #[arg(
+        long,
+        help = "Local video source: HTTP multipart MJPEG or TCP Annex B H.264"
+    )]
+    stream_url: Option<String>,
     #[arg(long)]
     case: Option<PathBuf>,
     #[arg(long)]
@@ -244,6 +252,15 @@ impl Options {
             "task" => {}
             _ => ensure!(self.app.is_none() && !self.labels, "app_is_defined_in_case"),
         }
+        if self.live || self.stream_url.is_some() {
+            ensure!(
+                matches!(self.mode.as_str(), "task" | "agent" | "hybrid"),
+                "stream_requires_task_or_case"
+            );
+        }
+        if let Some(url) = &self.stream_url {
+            live::format(url)?;
+        }
         if self.mode == "replay" {
             ensure!(
                 self.file.is_some() && self.panel.is_none(),
@@ -300,6 +317,15 @@ impl Options {
                     report["capabilities"]["automation"] == true,
                     "unsupported_device"
                 );
+                let source = if self.live {
+                    let url = d.call("streamUrl", Value::Null).await?;
+                    Some(url.as_str().context("invalid_stream_url")?.to_owned())
+                } else {
+                    self.stream_url.clone()
+                };
+                if let Some(url) = source {
+                    d.live = Some(live::Live::start(&url).await?);
+                }
                 if let Some(s) = case {
                     let planner = if self.mode == "agent" {
                         Planner::Model
@@ -427,9 +453,16 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
                 res.context("run_timeout").and_then(|r| r)
             }
         };
+        let stream_status = if let Some(live) = d.live.take() {
+            report["stream"] = live.describe();
+            live.health()
+        } else {
+            Ok(())
+        };
         let close = d.close().await;
         let readings = outcome?;
         close?;
+        stream_status?;
         Ok::<_, anyhow::Error>(readings)
     }.await;
     if held {
@@ -497,7 +530,7 @@ async fn entry() -> Result<u8> {
     }
     Ok(0)
 }
-#[tokio::main(flavor = "current_thread")]
+#[tokio::main(flavor = "multi_thread", worker_threads = 3)]
 async fn main() -> ExitCode {
     match entry().await {
         Ok(code) => code.into(),

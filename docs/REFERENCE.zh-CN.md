@@ -50,6 +50,29 @@
 
 ## 取帧与录像
 
+### 持续取帧
+
+在 `run` 的自然语言任务或固定用例、`submit` 的固定用例上，选择一种方式。下面的命令沿用入门指南里的 `mva_run`。先安装 FFmpeg，确保输入为当前设备的完整屏幕，方向与控件树一致。
+
+```sh
+mva_run --live --case examples/settings.ios.json
+mva_run --stream-url http://127.0.0.1:9100/ --case examples/settings.ios.json
+mva_run --stream-url tcp://127.0.0.1:1234 --app "$APP" --task '打开详情' --expect 详情
+```
+
+- **本地 Argent**　`--live` 在探测设备后读取 `ARGENT_TOOLS_URL` 或本项目安装的 `argent server status --json`。它使用 Argent 0.38.0 的内部预览接口 `/preview/simulator-server/{id}`，校验返回的设备 ID，再连接视频。该接口可能随 Argent 升级变化。不支持与 `--panel` 同用。
+- **MJPEG**　HTTP 输入须为连续的 multipart JPEG，例如已启动的 [WebDriverAgent MJPEG 服务](https://github.com/appium/WebDriverAgent/blob/master/WebDriverAgentLib/Utilities/FBMjpegServer.m)。WDA 自己采集 JPEG，运行器只建立一次连接。
+- **H.264**　TCP 输入须为裸 Annex B 码流。可按 [scrcpy 独立服务说明](https://github.com/Genymobile/scrcpy/blob/master/doc/develop.md#standalone-server) 启动同版本的服务端，使用 `tunnel_forward=true audio=false control=false raw_stream=true video_codec=h264`，将视频端口转发到本机。每次执行需要可接受新连接的服务。
+- **独立流**　`--stream-url` 只接受本机地址，不能带账号、查询参数或片段。运行器不会安装服务、配置端口转发或校验手填视频源的设备身份。设备操作仍由原驱动负责，视频源不扩展设备支持范围。
+
+Rust 按原始到达顺序解码，画面等比缩至宽度最多 640 像素，不插帧。首帧和相对上一关键帧至少 2% 像素变化的帧记为视觉关键帧。候选区单独逐帧对比决策基准，任一像素的 RGB 任一通道差值达到 24，旧点击就失效。动作任务在写入设备通道前再次检查，单台设备一次只允许一个点击等待回执。
+
+报告的 `stream.recentKeyframes` 保留最近 8 个关键帧的序号和相对到达时间，`steps[].monitored` 是推理期间收到的帧数，`steps[].live` 给出观察窗口内的帧序号、时间和局部差异。`steps[].ackSourceSeq` 记录收到点击回执时最新的帧序号。时间取自本机解码端，不能证明上游没有丢帧。只有 `--evidence` 会保存目标裁片。
+
+首帧等待上限为 6 秒，随后连续 1 秒无帧报 `stream_stalled`，静止时停发的源也会触发。断流报 `stream_disconnected`，解码画面尺寸改变报 `stream_geometry_changed`，观察进度落后超过 8 帧报 `stream_buffer_overrun`。不会切换为截图或重发已提交的动作。
+
+### 默认截图与独立录像
+
 Argent 在点击后连续请求截图。面板将一次点击与 24 次截图放在同一批次，边写入边读取。时间戳取自 SDK 返回或本机文件写入，无法代表设备屏幕刷新时间。点击前后至少要有 2% 的像素不同，任一 RGB 通道差值达到 24 即视为像素变化。这些阈值尚未跨机型标定。
 
 安装 FFmpeg 且驱动支持录制时，可以加 `--video`，通过录像时间戳独立复核开启观察的步骤。任一来源发现回退均判失败。如果只有录像采样存在间隔过大的问题，仍保留完整的在线检查结论。
@@ -80,7 +103,7 @@ console.log(result.status)
 
 ## 运行器与设备驱动
 
-Rust 负责[命令行和设备锁](../src/main.rs)、[自然语言任务](../src/task.rs)、[模型与宿主决策](../src/planner.rs)、[固定用例](../src/scenario.rs)、[视觉分析](../src/visual.rs)和[多设备调度](../src/matrix.rs)。采样帧在本机解码和比对，模型无需逐帧处理视频。
+Rust 负责[命令行和设备锁](../src/main.rs)、[自然语言任务](../src/task.rs)、[模型与宿主决策](../src/planner.rs)、[固定用例](../src/scenario.rs)、[视频流与帧缓冲](../src/live.rs)、[视觉分析](../src/visual.rs)和[多设备调度](../src/matrix.rs)。采样帧在本机解码和比对，模型无需逐帧处理视频。
 
 连接设备时，Rust 通过标准输入输出调用 [Node.js 适配器](../src/bridge.mjs)，由它对接 [Argent SDK 和 T3 Device 面板](../src/drivers.mjs)。控件树和 PNG 数据在本机进程间传递。设备操作仍需 Node.js。Rust 命令行的帮助、用例校验和 Rust 单元测试无需安装 npm 依赖。
 

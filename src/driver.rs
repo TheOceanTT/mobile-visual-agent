@@ -1,9 +1,14 @@
-use crate::visual::{Rect, now};
+use crate::{
+    live::Live,
+    visual::{Rect, decode, now},
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::{path::Path, process::Stdio, time::Duration};
+use tokio::sync::Mutex;
 use tokio::{
     io::{self, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines},
     process::{Child, Command},
@@ -34,9 +39,39 @@ impl Node {
     }
 }
 
+struct Wire {
+    input: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
+    output: Box<dyn AsyncWrite + Unpin + Send>,
+}
+impl Wire {
+    pub async fn receive(&mut self) -> Result<Value> {
+        let line = self
+            .input
+            .next_line()
+            .await?
+            .context("driver_disconnected")?;
+        let v: Value = serde_json::from_str(&line).context("invalid_driver_response")?;
+        if let Some(e) = v["error"].as_str() {
+            bail!("{}", e)
+        }
+        Ok(v)
+    }
+    pub async fn send(&mut self, v: Value) -> Result<()> {
+        let mut bytes = serde_json::to_vec(&v)?;
+        bytes.push(b'\n');
+        self.output.write_all(&bytes).await?;
+        self.output.flush().await?;
+        Ok(())
+    }
+    pub async fn call(&mut self, op: &str, args: Value) -> Result<Value> {
+        self.send(json!({"op":op,"args":args})).await?;
+        let mut result = self.receive().await?;
+        Ok(result["value"].take())
+    }
+}
 pub struct Driver {
-    input: Lines<BufReader<Box<dyn AsyncRead + Unpin>>>,
-    output: Box<dyn AsyncWrite + Unpin>,
+    wire: Arc<Mutex<Wire>>,
+    pub live: Option<Live>,
     child: Option<Child>,
     dir: Option<std::path::PathBuf>,
     pub batch: bool,
@@ -59,11 +94,14 @@ impl Driver {
             cmd.arg(p).arg(dir);
         }
         let mut child = cmd.spawn().context("driver_start_failed")?;
-        let input: Box<dyn AsyncRead + Unpin> = Box::new(child.stdout.take().unwrap());
+        let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(child.stdout.take().unwrap());
         let output = Box::new(child.stdin.take().unwrap());
         Ok(Self {
-            input: BufReader::new(input).lines(),
-            output,
+            wire: Arc::new(Mutex::new(Wire {
+                input: BufReader::new(input).lines(),
+                output,
+            })),
+            live: None,
             child: Some(child),
             dir: Some(dir.into()),
             batch: panel.is_some(),
@@ -72,10 +110,13 @@ impl Driver {
         })
     }
     pub fn library() -> Self {
-        let input: Box<dyn AsyncRead + Unpin> = Box::new(io::stdin());
+        let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(io::stdin());
         Self {
-            input: BufReader::new(input).lines(),
-            output: Box::new(io::stdout()),
+            wire: Arc::new(Mutex::new(Wire {
+                input: BufReader::new(input).lines(),
+                output: Box::new(io::stdout()),
+            })),
+            live: None,
             child: None,
             dir: None,
             batch: false,
@@ -116,36 +157,28 @@ impl Driver {
             Ok(())
         }
     }
-    pub async fn receive(&mut self) -> Result<Value> {
-        let line = self
-            .input
-            .next_line()
-            .await?
-            .context("driver_disconnected")?;
-        let v: Value = serde_json::from_str(&line).context("invalid_driver_response")?;
-        if let Some(e) = v["error"].as_str() {
-            bail!("{}", e)
+    pub async fn receive(&self) -> Result<Value> {
+        self.wire.lock().await.receive().await
+    }
+    pub async fn send(&self, v: Value) -> Result<()> {
+        self.wire.lock().await.send(v).await
+    }
+    pub async fn call(&self, op: &str, args: Value) -> Result<Value> {
+        self.wire.lock().await.call(op, args).await
+    }
+    pub async fn image(&mut self, regions: Option<Vec<Rect>>) -> Result<Arc<image::RgbaImage>> {
+        if let Some(live) = &mut self.live {
+            return Ok(live.next(regions).await?.pixels.clone());
         }
-        Ok(v)
-    }
-    pub async fn send(&mut self, v: Value) -> Result<()> {
-        let mut bytes = serde_json::to_vec(&v)?;
-        bytes.push(b'\n');
-        self.output.write_all(&bytes).await?;
-        self.output.flush().await?;
-        Ok(())
-    }
-    pub async fn call(&mut self, op: &str, args: Value) -> Result<Value> {
-        self.send(json!({"op":op,"args":args})).await?;
-        let mut result = self.receive().await?;
-        Ok(result["value"].take())
+        Ok(Arc::new(decode(&self.capture().await?)?))
     }
     pub async fn close(&mut self) -> Result<()> {
         if let Some(child) = &mut self.child {
-            self.output.shutdown().await?;
+            let mut wire = self.wire.lock().await;
+            wire.output.shutdown().await?;
             ensure!(
                 timeout(Duration::from_secs(32), async {
-                    while self.input.next_line().await?.is_some() {}
+                    while wire.input.next_line().await?.is_some() {}
                     child.wait().await
                 })
                 .await??
@@ -175,10 +208,28 @@ impl Driver {
         }
         Ok(())
     }
-    pub async fn tap(&mut self, node: &Node) -> Result<()> {
-        self.call("tap", json!({"frame":node.frame,"ref":node.get("ref")}))
-            .await?;
-        Ok(())
+    pub async fn tap(&self, node: &Node) -> Result<()> {
+        let args = json!({"frame":node.frame,"ref":node.get("ref")});
+        let Some(live) = &self.live else {
+            self.call("tap", args).await?;
+            return Ok(());
+        };
+        let gate = live.gate.clone();
+        let rect = node.frame.context("invalid_bounds")?;
+        let wire = self.wire.clone();
+        let dir = self.dir.clone();
+        // 动作通道保持单飞。外层取消会丢弃 JoinSet，不能留下等待派发的点击。
+        let mut actions = tokio::task::JoinSet::new();
+        actions.spawn(async move {
+            let mut port = wire.lock().await;
+            if let Some(path) = dir {
+                ensure!(!path.join("stop").try_exists()?, "stop_requested");
+            }
+            gate.check(rect)?;
+            port.call("tap", args).await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        actions.join_next().await.context("action_cancelled")??
     }
     // 截图按到达顺序交付，不能等批次结束后再打时间戳。
     pub async fn stream(

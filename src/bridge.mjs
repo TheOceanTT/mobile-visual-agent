@@ -15,6 +15,7 @@ export async function serve(input, output, options, finish) {
   let recording = false
   const commands = {
     probe: () => driver.probe(signal),
+    streamUrl: () => driver.streamUrl(signal),
     open: app => driver.open(app, signal),
     tree: () => driver.tree(signal),
     capture: async () => encode(await driver.capture(signal)),

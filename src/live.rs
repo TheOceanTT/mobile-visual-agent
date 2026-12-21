@@ -1,0 +1,409 @@
+use crate::visual::{Rect, difference, now};
+use anyhow::{Context, Result, bail, ensure};
+use image::RgbaImage;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader},
+    process::Command,
+    sync::watch,
+    task::JoinHandle,
+    time::timeout,
+};
+
+const STALL: Duration = Duration::from_millis(1000);
+const CAPACITY: usize = 8;
+const MAX_PIXELS: usize = 2_000_000;
+
+pub struct Frame {
+    pub pixels: Arc<RgbaImage>,
+    pub received: i64,
+    pub seq: u64,
+    pub key: bool,
+    instant: Instant,
+}
+#[derive(Default)]
+struct Buffer {
+    frames: VecDeque<Arc<Frame>>,
+    key: Option<Arc<Frame>>,
+    key_count: u64,
+    started: Option<Instant>,
+    key_times: VecDeque<(u64, u128)>,
+    guard: Option<Guard>,
+    error: Option<&'static str>,
+}
+struct Guard {
+    base: Arc<Frame>,
+    regions: Vec<(Rect, bool)>,
+}
+impl Buffer {
+    fn latest(&self) -> Result<&Arc<Frame>> {
+        if let Some(e) = self.error {
+            bail!(e)
+        }
+        let f = self.frames.back().context("stream_unavailable")?;
+        ensure!(f.instant.elapsed() <= STALL, "stream_stalled");
+        Ok(f)
+    }
+    fn push(&mut self, pixels: RgbaImage) -> Result<Arc<Frame>> {
+        let instant = Instant::now();
+        let received = now();
+        let seq = self.frames.back().map_or(1, |f| f.seq + 1);
+        // 静止画面仍记录每次到达，但复用像素和上次区域检查结果。
+        let duplicate = self.frames.back().filter(|f| *f.pixels == pixels);
+        let key = match (&self.key, duplicate) {
+            (_, Some(_)) => false,
+            (None, _) => true,
+            (Some(last), _) => difference(&last.pixels, &pixels)? >= 0.02,
+        };
+        if duplicate.is_none()
+            && let Some(g) = &mut self.guard
+        {
+            for (r, changed) in &mut g.regions {
+                // 与做决策时的原图比较。回退到旧画面、帧被环形队列淘汰都不能抹去变化。
+                if !*changed && r.changed(&g.base.pixels, &pixels)? {
+                    *changed = true;
+                }
+            }
+        }
+        let f = Arc::new(Frame {
+            pixels: duplicate.map_or_else(|| Arc::new(pixels), |f| f.pixels.clone()),
+            seq,
+            received,
+            instant,
+            key,
+        });
+        let start = *self.started.get_or_insert(instant);
+        if key {
+            self.key_count += 1;
+            if self.key_times.len() == CAPACITY {
+                self.key_times.pop_front();
+            }
+            self.key_times
+                .push_back((seq, instant.duration_since(start).as_millis()));
+            self.key = Some(f.clone());
+        }
+        if self.frames.len() == CAPACITY {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(f.clone());
+        Ok(f)
+    }
+    fn after(&self, seq: u64) -> Result<Option<Arc<Frame>>> {
+        let last = self.latest()?;
+        if last.seq <= seq {
+            return Ok(None);
+        }
+        let offset = usize::try_from(last.seq - seq)?;
+        ensure!(offset <= self.frames.len(), "stream_buffer_overrun");
+        Ok(Some(self.frames[self.frames.len() - offset].clone()))
+    }
+    fn arm(&mut self, regions: Vec<Rect>) -> Result<Arc<Frame>> {
+        let base = self.latest()?.clone();
+        self.guard = Some(Guard {
+            base: base.clone(),
+            regions: regions.into_iter().map(|r| (r, false)).collect(),
+        });
+        Ok(base)
+    }
+    fn check(&self, rect: Rect) -> Result<()> {
+        self.latest()?;
+        let g = self.guard.as_ref().context("missing_observation")?;
+        let (_, changed) = g
+            .regions
+            .iter()
+            .find(|(r, _)| *r == rect)
+            .context("stale_target")?;
+        ensure!(!changed, "stale_target");
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct Gate(Arc<Mutex<Buffer>>);
+impl Gate {
+    pub fn check(&self, rect: Rect) -> Result<()> {
+        self.0.lock().unwrap().check(rect)
+    }
+}
+pub struct Live {
+    pub gate: Gate,
+    source: &'static str,
+    notices: watch::Receiver<u64>,
+    task: JoinHandle<()>,
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.task.abort()
+    }
+}
+pub fn format(url: &str) -> Result<&'static str> {
+    let address = reqwest::Url::parse(url).context("invalid_stream_url")?;
+    ensure!(
+        matches!(
+            address.host_str(),
+            Some("127.0.0.1" | "[::1]" | "localhost")
+        ) && address.username().is_empty()
+            && address.password().is_none()
+            && address.query().is_none()
+            && address.fragment().is_none(),
+        "invalid_stream_url"
+    );
+    match address.scheme() {
+        "http" => Ok("mpjpeg"),
+        "tcp" if address.port().is_some() && matches!(address.path(), "" | "/") => Ok("h264"),
+        _ => bail!("invalid_stream_url"),
+    }
+}
+
+impl Live {
+    pub async fn start(url: &str) -> Result<Self> {
+        let source = format(url)?;
+        // 只消费原始到达帧，不按固定帧率补帧。PAM 每帧携带宽高，可检测旋转。
+        let mut child = Command::new("ffmpeg")
+            .kill_on_drop(true)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-protocol_whitelist",
+                "http,tcp",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
+                "-threads",
+                "1",
+                "-flags",
+                "low_delay",
+                "-f",
+                source,
+                "-i",
+                url,
+                "-an",
+                "-vf",
+                "scale=w=min(640\\,iw):h=-2",
+                "-fps_mode",
+                "passthrough",
+                "-threads",
+                "1",
+                "-c:v",
+                "pam",
+                "-pix_fmt",
+                "rgba",
+                "-flush_packets",
+                "1",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("stream_decoder_start_failed")?;
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let state = Arc::new(Mutex::new(Buffer::default()));
+        let gate = Gate(state.clone());
+        let (events, notices) = watch::channel(0u64);
+        let task = tokio::spawn(async move {
+            let error = loop {
+                let limit = if *events.borrow() == 0 {
+                    Duration::from_secs(6)
+                } else {
+                    STALL
+                };
+                let image = match timeout(limit, read_frame(&mut reader)).await {
+                    Ok(Ok(img)) => img,
+                    Ok(Err(_)) => break "stream_disconnected",
+                    Err(_) => break "stream_stalled",
+                };
+                let Ok(frame) = state.lock().unwrap().push(image) else {
+                    break "stream_geometry_changed";
+                };
+                events.send_replace(frame.seq);
+            };
+            state.lock().unwrap().error = Some(error);
+            events.send_replace(0);
+            let _ = child.kill().await;
+        });
+        let mut live = Self {
+            gate,
+            source,
+            notices,
+            task,
+        };
+        live.notices
+            .changed()
+            .await
+            .context("stream_disconnected")?;
+        live.health()?;
+        Ok(live)
+    }
+    pub fn health(&self) -> Result<()> {
+        self.gate.0.lock().unwrap().latest().map(|_| ())
+    }
+    pub async fn after(&self, seq: u64) -> Result<Arc<Frame>> {
+        let mut rx = self.notices.clone();
+        loop {
+            // 通知只负责唤醒，逐帧复核从环形缓冲区读取，不能跳过中间画面。
+            rx.borrow_and_update();
+            if let Some(frame) = self.gate.0.lock().unwrap().after(seq)? {
+                return Ok(frame);
+            }
+            rx.changed().await.context("stream_disconnected")?;
+        }
+    }
+    pub fn seq(&self) -> u64 {
+        self.gate
+            .0
+            .lock()
+            .unwrap()
+            .frames
+            .back()
+            .map_or(0, |f| f.seq)
+    }
+    pub fn describe(&self) -> Value {
+        let b = self.gate.0.lock().unwrap();
+        let keys: Vec<_> = b
+            .key_times
+            .iter()
+            .map(|(seq, ms)| json!({"seq":seq,"ms":ms}))
+            .collect();
+        json!({
+            "source": self.source, "frames": b.frames.back().map(|f|f.seq),
+            "buffered": b.frames.len(), "capacity": CAPACITY,
+            "keyframes": b.key_count, "recentKeyframes": keys,
+            "latestKeyframe": b.key.as_ref().map(|f|f.seq), "error": b.error
+        })
+    }
+    pub async fn next(&mut self, arm: Option<Vec<Rect>>) -> Result<Arc<Frame>> {
+        self.health()?;
+        // 控件树读取期间积累的旧帧不能当作下一次复核。
+        self.notices.borrow_and_update();
+        self.notices
+            .changed()
+            .await
+            .context("stream_disconnected")?;
+        let mut state = self.gate.0.lock().unwrap();
+        match arm {
+            Some(regions) => state.arm(regions),
+            None => Ok(state.latest()?.clone()),
+        }
+    }
+    pub async fn failure(&self) -> anyhow::Error {
+        let mut rx = self.notices.clone();
+        loop {
+            if let Err(e) = self.health() {
+                return e;
+            }
+            if rx.changed().await.is_err() {
+                return anyhow::anyhow!("stream_disconnected");
+            }
+        }
+    }
+}
+
+async fn read_frame(r: &mut (impl AsyncBufRead + Unpin)) -> Result<RgbaImage> {
+    let mut size = [0usize; 2];
+    for prefix in [
+        "P7",
+        "WIDTH ",
+        "HEIGHT ",
+        "DEPTH 4",
+        "MAXVAL 255",
+        "TUPLTYPE RGB_ALPHA",
+        "ENDHDR",
+    ] {
+        let mut line = String::new();
+        r.read_line(&mut line).await?;
+        let tail = line
+            .trim_end()
+            .strip_prefix(prefix)
+            .context("invalid_pam")?;
+        match prefix {
+            "WIDTH " => size[0] = tail.parse()?,
+            "HEIGHT " => size[1] = tail.parse()?,
+            _ => ensure!(tail.is_empty(), "invalid_pam"),
+        }
+    }
+    let [w, h] = size;
+    let n = w
+        .checked_mul(h)
+        .filter(|n| *n > 0 && *n <= MAX_PIXELS)
+        .context("invalid_stream_size")?;
+    let mut bytes = vec![0; n * 4];
+    r.read_exact(&mut bytes).await?;
+    RgbaImage::from_raw(w as u32, h as u32, bytes).context("invalid_pam")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn local_flash_survives_eviction_without_invalidating_other_targets() {
+        let left = Rect {
+            x: 0.,
+            y: 0.,
+            width: 0.5,
+            height: 1.,
+        };
+        let right = Rect { x: 0.5, ..left };
+        let mut b = Buffer::default();
+        let base = RgbaImage::new(20, 10);
+        b.push(base.clone()).unwrap();
+        b.arm(vec![left, right]).unwrap();
+        let mut flash = base.clone();
+        flash.put_pixel(3, 3, Rgba([23, 0, 0, 255]));
+        b.push(flash.clone()).unwrap();
+        b.check(left).unwrap();
+        flash.put_pixel(3, 3, Rgba([24, 0, 0, 255]));
+        assert!(!b.push(flash).unwrap().key);
+        for _ in 0..CAPACITY {
+            b.push(base.clone()).unwrap();
+        }
+        assert_eq!(b.key_count, 1);
+        assert_eq!(b.check(left).unwrap_err().to_string(), "stale_target");
+        b.check(right).unwrap();
+        assert_eq!(b.frames.len(), CAPACITY);
+        assert!(Arc::ptr_eq(&b.frames[0].pixels, &b.frames[1].pixels));
+        assert!(matches!(b.after(2), Err(e) if e.to_string()=="stream_buffer_overrun"));
+        assert_eq!(b.after(3).unwrap().unwrap().seq, 4);
+        b.arm(vec![left]).unwrap();
+        b.check(left).unwrap();
+    }
+
+    #[test]
+    fn cumulative_changes_compare_to_last_visual_keyframe() {
+        let mut b = Buffer::default();
+        let mut img = RgbaImage::new(10, 10);
+        assert!(b.push(img.clone()).unwrap().key);
+        img.put_pixel(0, 0, Rgba([255; 4]));
+        assert!(!b.push(img.clone()).unwrap().key);
+        img.put_pixel(1, 0, Rgba([255; 4]));
+        assert!(b.push(img.clone()).unwrap().key);
+        assert!(!b.push(img).unwrap().key);
+        assert_eq!(b.key_count, 2);
+        assert_eq!(b.key.unwrap().seq, 3);
+    }
+
+    #[test]
+    fn reject_remote_urls_credentials_and_unknown_protocols() {
+        for url in [
+            "http://example.com",
+            "tcp://localhost",
+            "file:///tmp/a",
+            "http://user@localhost/",
+            "http://localhost/?token=x",
+        ] {
+            assert!(format(url).is_err());
+        }
+    }
+}
