@@ -1,12 +1,21 @@
-# Mobile Visual Agent
+![Mobile Visual Agent](docs/images/cover.svg)
 
-**English** · [简体中文](README.zh-CN.md)
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-Run a mobile task in plain language or turn a UI interaction into a repeatable end-to-end test. This Node.js runtime uses [Argent](https://github.com/software-mansion/argent) to inspect controls, tap them and sample the screen. The app under test needs no code changes. Both the local command parser and fixed tests work without a model key.
+Give your phone a task in plain language or write a repeatable end-to-end test. From your computer, the runtime uses [Argent](https://github.com/software-mansion/argent) to inspect controls, tap them and sample the screen. No app changes are required. Local commands and fixed tests work without a model key.
 
 **Can a test catch a tab that flickers back?** In the [Files example](examples/files.ios.json), the runtime taps **Browse** and checks that it becomes selected. It also watches the tab for two seconds. If a sample shows the old appearance returning, the test fails even when the final screen looks correct.
 
 [Quick start](#quick-start) · [Natural-language tasks](#natural-language-tasks) · [E2E tests](#e2e-tests) · [Visual checks](#visual-checks) · [Reports and CI](#reports-and-ci)
+
+<details>
+<summary>Why JavaScript?</summary>
+
+The [CLI](cli.mjs) and [test runner](src/runtime.mjs) run in Node.js on your computer. JavaScript calls the Argent Node.js client directly, so the same code works in a terminal or as a library in CI without a build step.
+
+The [device driver](src/drivers.mjs) reads the UI tree, captures screenshots and handles taps. The [frame analyzer](src/frames.mjs) compares screenshots locally to catch brief reversals. No model needs to process a video stream.
+
+</details>
 
 ## Quick start
 
@@ -141,6 +150,10 @@ The default `hybrid` mode checks controls and images locally. With `--mode agent
 Tasks and JSON scenarios require identifiable controls in one app. They do not support arbitrary coordinates, swipes, typing or cross-app flows. Review inputs before running them. Button filters cannot prevent every side effect.
 
 ## Visual checks
+
+![Both runs end selected. A single unselected sample at 900 ms fails the second run.](docs/images/watch.svg)
+
+In this [synthetic test](test/frames.test.mjs), the folders represent samples taken 100 ms apart. Both rows end with a selected tab. In the second row, the outline at 900 ms marks the one sample that returned to the old state and failed the test.
 
 For a watched tap, the runtime samples screenshots and compares the original target region with its appearance before and after the action. The two-second window starts at the first sample matching the final appearance.
 

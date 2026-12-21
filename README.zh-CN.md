@@ -1,12 +1,21 @@
-# Mobile Visual Agent
+![Mobile Visual Agent](docs/images/cover.svg)
 
-[English](README.md) · **简体中文**
+<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-用一句话操作手机，也可以把一段界面操作写成可重复执行的端到端测试（E2E）。这个 Node.js 运行器通过 [Argent](https://github.com/software-mansion/argent) 读取控件、执行点击并连续采集画面。被测应用无需改代码。本地中文指令和固定用例都能在没有模型密钥的情况下运行。
+用一句话操作手机，或把界面操作写成可重复执行的端到端测试（E2E）。运行器在电脑上通过 [Argent](https://github.com/software-mansion/argent) 读取控件、点击和连续截图。被测应用无需改代码，本地中文指令和固定用例也无需模型密钥。
 
 **标签切换后闪回了一下，测试能发现吗？** 在[「文件」用例](examples/files.ios.json)中，运行器点击「浏览」，检查它是否选中，同时观察标签区域两秒。只要采到的画面显示标签又回到了原来的样子，即使最终页面正确，测试也会失败。
 
 [快速开始](#快速开始) · [自然语言任务](#自然语言任务) · [端到端测试](#端到端测试) · [视觉检查](#视觉检查) · [报告与持续集成](#报告与持续集成)
+
+<details>
+<summary>为什么用 JavaScript？</summary>
+
+[命令行](cli.mjs)和[测试执行器](src/runtime.mjs)运行在电脑上的 Node.js 进程中。JavaScript 可以直接调用 Argent 的 Node.js 客户端，同一套代码既能在终端运行，也能作为库接入 CI，无需先编译。
+
+[设备驱动](src/drivers.mjs)负责读取控件树、取图和点击。[画面分析](src/frames.mjs)在本地处理截图，判断点击后有没有短暂回退。这个过程无需让模型逐帧看视频。
+
+</details>
 
 ## 快速开始
 
@@ -141,6 +150,10 @@ node cli.mjs run --device "$DEVICE" --case gallery.json
 自然语言任务和 JSON 用例都要求在单个应用内有可识别的控件。目前不支持任意坐标、滑动、输入文字或跨应用操作。请先审查要执行的内容，按钮过滤无法阻止所有有副作用的操作。
 
 ## 视觉检查
+
+![两次采样的最终状态相同，第二次在 900 毫秒时出现了一帧旧样式，因此失败](docs/images/watch.svg)
+
+在这个[自动化测试样例](test/frames.test.mjs)中，每个文件夹代表一次采样，间隔 100 毫秒。两行的最后一帧都显示选中。下排第 10 帧（900 毫秒）短暂恢复成空心图标，运行器因此判定失败。
 
 对于开启 `watch` 的点击，运行器会连续截图，把原目标区域与点击前后的外观进行比较。从首次采到符合最终外观的画面开始，观察两秒。
 

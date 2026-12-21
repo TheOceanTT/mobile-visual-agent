@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-labelledby="title">
+  <title id="title">Mobile Visual Agent</title>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".3">
+      <stop stop-color="#081529"/><stop offset=".5" stop-color="#102a43"/><stop offset="1" stop-color="#226572"/>
+    </linearGradient>
+    <linearGradient id="dusk" x2="0" y2="1">
+      <stop stop-color="#43ded1"/><stop offset=".49" stop-color="#ffe29b"/><stop offset="1" stop-color="#ff9564"/>
+    </linearGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#081529"/><stop offset=".34" stop-color="#081529" stop-opacity=".96"/>
+      <stop offset=".67" stop-color="#081529" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#fcffef"/><stop offset=".41" stop-color="#88f1dd"/><stop offset="1" stop-color="#3a8fa4"/>
+    </linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#6ee1c5"/><stop offset="1" stop-color="#097386"/>
+    </linearGradient>
+    <clipPath id="screen"><rect x="798" y="34" width="174" height="332" rx="26"/></clipPath>
+    <clipPath id="cover"><rect width="1200" height="400" rx="22"/></clipPath>
+    <path id="fir" d="M0 0 9 23 5 21 15 40 9 37 20 57 12 54 24 76 3 70 3 85H-3V70L-24 76-12 54-20 57-9 37-15 40-5 21-9 23Z"/>
+    <g id="forest">
+      <use xlink:href="#fir" transform="translate(0 36) scale(.62)"/>
+      <use xlink:href="#fir" transform="translate(19 15) scale(.92)"/>
+      <use xlink:href="#fir" transform="translate(39 33) scale(.76)"/>
+      <use xlink:href="#fir" transform="translate(67 -8) scale(1.25)"/>
+      <use xlink:href="#fir" transform="translate(97 24) scale(.85)"/>
+      <use xlink:href="#fir" transform="translate(120 43) scale(.58)"/>
+    </g>
+    <path id="star" d="M0-10Q1-1 9 0 1 1 0 10-1 1-9 0-1-1 0-10Z"/>
+    <path id="summits" d="m375 264 152-71 29 10 66-42 42 13 54-50 54 44 49 19 38-25 35 16 66-60 46 33 26-17 32 21 52-54 28 16 56-55v282H375Z"/>
+    <path id="near" d="m368 290 62-35 68 6 104-52 50 10 75-43 44 29 47 10 29 10 51-11 37-22 40-5 32-26 41 22 59-26 45 14 48-19v187H368Z"/>
+    <path id="shore" d="M430 251 557 252 656 221 768 252 845 265 886 278 811 292 862 313 894 361 890 400H430ZM1200 173 1103 212 1066 232 983 248 924 269 995 280 940 295 914 356 918 400H1200Z"/>
+  </defs>
+  <g clip-path="url(#cover)">
+    <path fill="url(#sky)" d="M0 0H1200V400H0Z"/>
+    <g fill="none" stroke="#95f6df" opacity=".18">
+      <circle cx="886" cy="188" r="151"/><circle cx="886" cy="188" r="203"/>
+      <circle cx="886" cy="188" r="262" stroke-dasharray="3 9"/>
+    </g>
+    <g fill="#c5fdee">
+      <use xlink:href="#star" x="671" y="81"/><use xlink:href="#star" x="1044" y="89"/>
+      <circle cx="588" cy="119" r="2"/><circle cx="721" cy="46" r="2"/><circle cx="1087" cy="42" r="2"/>
+      <circle cx="1147" cy="79" r="1.6"/><circle cx="757" cy="116" r="1.6"/>
+    </g>
+    <use xlink:href="#summits" fill="#368b92"/>
+    <path fill="#75ccc1" d="m664 174 54-50 54 44-44-22-7 8-5-13ZM1064 155l52-54 28 16 56-55v23l-62 50-18-19-8 11-1-8Z"/>
+    <use xlink:href="#near" fill="#185168"/>
+    <path fill="#267389" d="M410 259H1200V400H410Z"/>
+    <use xlink:href="#shore" fill="#12384c"/>
+    <g fill="#12384c">
+      <use xlink:href="#forest" transform="translate(623 171) scale(.85)"/>
+      <use xlink:href="#forest" transform="translate(1020 189) scale(.63)"/>
+      <use xlink:href="#forest" transform="translate(1109 111) scale(1.15)"/>
+    </g>
+    <path fill="#0a2339" d="M340 207 483 199 614 236 673 277 757 289 836 400H340ZM910 400 987 330 1026 312 1132 249 1200 218V400Z"/>
+    <g fill="#0a2339">
+      <use xlink:href="#forest" transform="translate(563 175) scale(1.2)"/>
+      <use xlink:href="#forest" transform="translate(658 232) scale(1.15)"/>
+      <use xlink:href="#forest" transform="translate(987 268) scale(.93)"/>
+      <use xlink:href="#forest" transform="translate(1060 192) scale(1.59)"/>
+    </g>
+    <path fill="url(#shade)" d="M0 0H1200V400H0Z"/>
+    <g fill="#73efd4" transform="translate(76 60)">
+      <path d="M0 15V7Q0 0 7 0H20M40 0H53Q60 0 60 7V15M0 31V39Q0 46 7 46H20M40 46H53Q60 46 60 39V31" stroke="#73efd4" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+      <path d="M8 23Q30-4 52 23 30 50 8 23Z"/><circle cx="30" cy="23" r="9" fill="#081529"/><circle cx="33" cy="20" r="3" fill="#fff"/>
+    </g>
+    <g font-family="Inter, Helvetica Neue, Arial, sans-serif" font-size="104" font-weight="bold" letter-spacing="-4">
+      <text x="70" y="211" fill="#f4fafc">Mobile</text>
+      <text x="70" y="317" fill="#78f1d4">Visual Agent</text>
+    </g>
+    <rect x="787" y="23" width="196" height="354" rx="36" fill="#081529" stroke="url(#metal)" stroke-width="4"/>
+    <g clip-path="url(#screen)">
+      <path fill="url(#dusk)" d="M798 34H972V366H798Z"/>
+      <circle cx="881" cy="148" r="38" fill="#ff875d"/>
+      <path d="M806 113h61l-13-4h-12l-12-5h-17ZM907 94h65V82h-33l-10 7h-13Z" fill="#fff8db" opacity=".75"/>
+      <use xlink:href="#summits" fill="#39989b"/>
+      <path d="m894 178 66-60 46 33-43-15-13 14-3-9Z" fill="#fff5d1"/>
+      <use xlink:href="#near" fill="#116073"/>
+      <path fill="url(#water)" d="M798 239H972V366H798Z"/>
+      <path d="M847 241H914L892 246H860ZM862 250H899L887 253H868ZM872 257H890L876 260Z" fill="#fff1b1"/>
+      <use xlink:href="#shore" fill="#0a394a"/>
+      <g fill="#0a394a">
+        <use xlink:href="#forest" transform="translate(776 236) scale(.51)"/>
+        <use xlink:href="#forest" transform="translate(926 229) scale(.44)"/>
+      </g>
+      <path d="M823 142V125H840M930 125H947V142M823 210V227H840M930 227H947V210" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+      <path d="M798 186H972" stroke="#91ffdb" stroke-width="9" opacity=".3"/>
+      <path d="M798 186H972" stroke="#dcfff1" stroke-width="2"/>
+      <rect x="858" y="44" width="54" height="13" rx="7" fill="#081529"/>
+      <path d="M856 357H914" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <circle cx="924" cy="300" r="33" fill="#ffa76f" fill-opacity=".24" stroke="#ffc69c" stroke-width="2"/>
+    <circle cx="924" cy="300" r="18" fill="#ff905f" stroke="#fff" stroke-width="3"/>
+    <path d="M924 300 937 355 947 337 965 362 977 353 959 329 981 326Z" fill="#f8ffff" stroke="#082033" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+</svg>
