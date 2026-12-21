@@ -2,35 +2,44 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-Give your phone a task in plain language or write a repeatable end-to-end test. From your computer, the runtime uses [Argent](https://github.com/software-mansion/argent) to inspect controls, tap them and sample the screen. No app changes are required. Local commands and fixed tests work without a model key.
+Give your phone a task in plain language or write a repeatable end-to-end test. On your computer, the Rust runtime uses [Argent](https://github.com/software-mansion/argent) to inspect controls, tap them and sample the screen. No app changes are required. Local commands and fixed tests work without a model key.
 
 **Can a test catch a tab that flickers back?** In the [Files example](examples/files.ios.json), the runtime taps **Browse** and checks that it becomes selected. It also watches the tab for two seconds. If a sample shows the old appearance returning, the test fails even when the final screen looks correct.
 
 [Quick start](#quick-start) · [Natural-language tasks](#natural-language-tasks) · [E2E tests](#e2e-tests) · [Visual checks](#visual-checks) · [Reports and CI](#reports-and-ci)
 
 <details>
-<summary>Why JavaScript?</summary>
+<summary>What runs in Rust and what needs Node.js?</summary>
 
-The [CLI](cli.mjs) and [test runner](src/runtime.mjs) run in Node.js on your computer. JavaScript calls the Argent Node.js client directly, so the same code works in a terminal or as a library in CI without a build step.
+Rust handles the [CLI and device locks](src/main.rs), [natural-language tasks](src/task.rs), [model and host decisions](src/planner.rs), [scenarios](src/scenario.rs), [visual analysis](src/visual.rs) and [multi-device scheduling](src/matrix.rs). It decodes and compares samples locally, so the model does not need to process a video stream.
 
-The [device driver](src/drivers.mjs) reads the UI tree, captures screenshots and handles taps. The [frame analyzer](src/frames.mjs) compares screenshots locally to catch brief reversals. No model needs to process a video stream.
+For device operations, Rust starts a [Node.js adapter](src/bridge.mjs) that calls the [Argent SDK or T3 Device panel](src/drivers.mjs). The two local processes exchange UI trees and PNG data over standard I/O. Help, scenario validation and Rust unit tests run without npm dependencies.
 
 </details>
 
 ## Quick start
 
-Use Node.js 24.x (24.15 or later) and npm. These checks run without a device, model or app build.
+Install rustup. The project pins Rust 1.94.1 in [rust-toolchain.toml](rust-toolchain.toml). These commands build the runner and validate both examples without a device or app build.
 
 ```sh
 git clone https://github.com/TheOceanTT/mobile-visual-agent.git
 cd mobile-visual-agent
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-node cli.mjs validate --case examples/settings.ios.json
-node cli.mjs validate --case examples/files.ios.json
+cargo build --release --locked
+cargo test --locked
+./target/release/mobile-visual-agent validate --case examples/settings.ios.json
+./target/release/mobile-visual-agent validate --case examples/files.ios.json
 ```
 
-Each example should print `{"valid":true,"steps":3}`. Validation checks the file format. Only a device run can confirm that the selectors match.
+Each example should print `{"steps":3,"valid":true}`. Validation checks the file format. Only a device run can confirm that the selectors match.
+
+For device commands and integration tests, install Node.js 24.x (24.15 or later) and npm, then run the following from the repository root.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm test
+```
+
+The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](index.mjs) use the same Rust release binary. Rebuild with `cargo build --release --locked` after changing Rust code. Keep the checkout in place. The device adapter and report directory are resolved relative to the build-time project root. Copying the executable alone is insufficient for device runs.
 
 ### First device run
 
@@ -38,20 +47,20 @@ Use an authorized test device with the app installed and any sign-in complete. S
 
 ```sh
 export DEVICE='your-simulator-udid'
-node cli.mjs run --device "$DEVICE" --mode probe
-node cli.mjs run --device "$DEVICE" --mode inspect --app com.apple.Preferences
-node cli.mjs run --device "$DEVICE" --case examples/settings.ios.json
+./target/release/mobile-visual-agent run --device "$DEVICE" --mode probe
+./target/release/mobile-visual-agent run --device "$DEVICE" --mode inspect --app com.apple.Preferences
+./target/release/mobile-visual-agent run --device "$DEVICE" --case examples/settings.ios.json
 ```
 
 `probe` checks device discovery. Check `capabilities.automation` in its report before running tasks. `inspect` prints available selectors. The test opens **General**, checks for **About** and the back button, then returns to Settings. The final CLI line includes `status` and the report path in `file`.
 
 | Target | What has been verified |
 | --- | --- |
-| iOS simulator | Settings and Files scenarios, local commands and host-driven tasks ran on an iPhone 17 Pro simulator with iOS 26.5 in Simplified Chinese via the T3 Device panel. |
+| iOS simulator | The Rust release passed both bundled scenarios and the local version-reading task on an iPhone 17 Pro simulator with iOS 26.5 in Simplified Chinese via the T3 Device panel. |
 | Android | The Argent driver accepts an Android serial for automation. Device execution is unverified. |
 | Physical iOS devices and HarmonyOS | The default driver can probe devices listed by Argent. Its task and scenario execution is disabled for these targets. |
 
-The [verification notes](VERIFICATION.md) are in Chinese. Direct Argent device runs, live remote model inference, cloud devices and other locales remain unverified. A local loopback test covers the Argent client protocol.
+The [verification notes](VERIFICATION.md) distinguish simulator runs from loopback tests of the SDK, host and model protocols. Physical devices, direct Argent device runs, live remote inference, cloud devices and other locales remain unverified.
 
 <details>
 <summary>Using the optional T3 Device panel</summary>
@@ -59,7 +68,7 @@ The [verification notes](VERIFICATION.md) are in Chinese. Direct Argent device r
 Open the target app in the bound session first. Set `PANEL` to the absolute path of its `agent-device` command. Add the panel option to each device command.
 
 ```sh
-node cli.mjs run --device "$DEVICE" --panel "$PANEL" --case examples/settings.ios.json
+./target/release/mobile-visual-agent run --device "$DEVICE" --panel "$PANEL" --case examples/settings.ios.json
 ```
 
 Batch capture requires a local iOS simulator, Runner screenshots, batch support and a shared directory that can be read as frames arrive.
@@ -71,7 +80,7 @@ Batch capture requires a local iOS simulator, Runner screenshots, batch support 
 Use `--task` for a one-off request. No JSON file is needed. The default parser understands a small **Chinese command grammar**. This example means “Open General, go to About, read the iOS version, then go back twice.” Start on the Chinese Settings home screen.
 
 ```sh
-node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
+./target/release/mobile-visual-agent run --device "$DEVICE" --app com.apple.Preferences --open \
   --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' --expect 通用
 ```
 
@@ -86,7 +95,7 @@ node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
 For an English goal, configure `VISION_URL` with the full HTTPS endpoint (HTTP is allowed on loopback), `VISION_MODEL` and optionally `VISION_TOKEN` in the environment. This example assumes English Settings and a model that understands the request.
 
 ```sh
-node cli.mjs run --device "$DEVICE" --app com.apple.Preferences \
+./target/release/mobile-visual-agent run --device "$DEVICE" --app com.apple.Preferences \
   --planner model --allow-ui \
   --task 'Open General, read the iOS version in About, then return to Settings.' \
   --expect General
@@ -110,7 +119,7 @@ A scenario binds one app to a sequence of checks and taps. Open the app at the s
 Set `APP` to the bundle ID or package name. On a trusted terminal, add `--labels` to display visible text. Prefer stable IDs, including the package prefix for Android resource IDs when present.
 
 ```sh
-node cli.mjs run --device "$DEVICE" --mode inspect --app "$APP"
+./target/release/mobile-visual-agent run --device "$DEVICE" --mode inspect --app "$APP"
 ```
 
 Save a file such as `gallery.json` using your app's actual selectors. This example uses fictional IDs.
@@ -133,8 +142,8 @@ Save a file such as `gallery.json` using your app's actual selectors. This examp
 ```
 
 ```sh
-node cli.mjs validate --case gallery.json
-node cli.mjs run --device "$DEVICE" --case gallery.json
+./target/release/mobile-visual-agent validate --case gallery.json
+./target/release/mobile-visual-agent run --device "$DEVICE" --case gallery.json
 ```
 
 | Field | Contract |
@@ -153,7 +162,7 @@ Tasks and JSON scenarios require identifiable controls in one app. They do not s
 
 ![Both runs end selected. A single unselected sample at 900 ms fails the second run.](docs/images/watch.svg)
 
-In this [synthetic test](test/frames.test.mjs), the folders represent samples taken 100 ms apart. Both rows end with a selected tab. In the second row, the outline at 900 ms marks the one sample that returned to the old state and failed the test.
+In this [synthetic test](src/visual.rs), the folders represent samples taken 100 ms apart. Both rows end with a selected tab. In the second row, the outline at 900 ms marks the one sample that returned to the old state and failed the test.
 
 For a watched tap, the runtime samples screenshots and compares the original target region with its appearance before and after the action. The two-second window starts at the first sample matching the final appearance.
 
@@ -161,7 +170,7 @@ For a watched tap, the runtime samples screenshots and compares the original tar
 - **Review** if the transition is ambiguous, coverage is too short, or sampling gaps, delivery gaps or decoding lag exceed 250 ms.
 - **Pass** when the assertions hold and the samples cover the window without a detected reversal.
 
-In the [simulator run](VERIFICATION.md), each watched step produced 19–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
+In the [Rust simulator run](VERIFICATION.md), each watched step produced 17–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
 
 <details>
 <summary>Frame sources, thresholds and optional video</summary>
@@ -186,9 +195,9 @@ Each run writes `.runs/<id>/report.json`. Use the exit code in CI.
 
 Keep secrets in environment variables. UI labels, readings, crops and screenshots can contain private data. Task reports omit raw task text, readings and full screens. For fixed tests, `--evidence` saves sampled crops. Device tools and model services have their own retention policies.
 
-- **Background tests** — Replace `run` with `submit` for a fixed scenario. Use `node cli.mjs status "$RUN_ID"` or `node cli.mjs stop "$RUN_ID"`. Stopping cannot undo an action. Inspect the device if the receipt is unknown.
-- **Multiple devices** — Run `node matrix.mjs "$MATRIX_FILE"` with a copy of the [matrix template](matrix.example.json). Replace device IDs and configure the named HTTPS endpoint and token variables. Each row runs in its own process on a distinct device. The template probes only. Set `mode` to `hybrid` and provide a `case` path relative to the working directory to run tests.
-- **Argent replay** — `node cli.mjs run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` checks and executes a reviewed YAML flow directly through Argent. The JSON runtime's checks do not apply.
+- **Background tests** — Replace `run` with `submit` for a fixed scenario. Use `./target/release/mobile-visual-agent status "$RUN_ID"` or `./target/release/mobile-visual-agent stop "$RUN_ID"`. Stopping cannot undo an action. Inspect the device if the receipt is unknown.
+- **Multiple devices** — Run `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"` with a copy of the [matrix template](matrix.example.json). Replace device IDs and configure the named HTTPS endpoint and token variables. Each row runs in its own process on a distinct device. The template probes only. Set `mode` to `hybrid` and provide a `case` path relative to the working directory to run tests.
+- **Argent replay** — `./target/release/mobile-visual-agent run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` checks and executes a reviewed YAML flow directly through Argent. The JSON runtime's checks do not apply.
 
 <details>
 <summary>Node.js integration</summary>

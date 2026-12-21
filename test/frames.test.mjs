@@ -5,47 +5,15 @@ import { tmpdir } from 'node:os'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 import { PNG } from 'pngjs'
-import { crop } from '../src/pixels.mjs'
-import { runnerBurst, watchTransition } from '../src/frames.mjs'
+import { runnerBurst } from '../src/frames.mjs'
 
-const rect = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }
 function screen(color) {
   const png = new PNG({ width: 32, height: 48 })
   png.data.fill(color)
   return PNG.sync.write(png)
 }
 
-const old = screen(50)
 const selected = screen(230)
-async function measure({ revert, omit, delayed, count = 22 } = {}) {
-  const report = {}
-  const watch = watchTransition(crop(PNG.sync.read(old), rect), rect, report)
-  const start = performance.timeOrigin + performance.now() - 3000
-  for (let i = 0; i < count; i++) {
-    if (!omit?.includes(i)) await watch.receive(i === revert ? old : selected, start + i * 100)
-  }
-  if (!delayed) for (const frame of report.live) frame.decodedMs = frame.ms + 20
-  return watch.finish(crop(PNG.sync.read(selected), rect), 250)
-}
-
-test('连续原图通过，保留相同画面的独立采集时间', async () => {
-  const result = await measure()
-  assert.equal(result.status, 'pass')
-  assert.equal(result.samples.length, 21)
-  assert.equal(result.largestGap, 100)
-})
-
-test('仅一帧恢复旧标签，最终选中也必须失败', async () => {
-  const result = await measure({ revert: 9 })
-  assert.equal(result.status, 'fail')
-  assert.equal(result.firstDifference, 10)
-})
-
-test('中间断帧、窗口过短和批次结束后才交付的截图都不能通过', async () => {
-  assert.equal((await measure({ omit: [6, 7] })).reason, 'sampling_gap')
-  assert.equal((await measure({ count: 20 })).reason, 'short_stream')
-  assert.equal((await measure({ delayed: true })).reason, 'delivery_gap')
-})
 
 test('批次尚未返回时逐张消费，只使用完整 PNG，清理所有临时文件', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'mobile-burst-'))

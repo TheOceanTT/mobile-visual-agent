@@ -1,0 +1,509 @@
+mod driver;
+mod matrix;
+mod planner;
+mod scenario;
+mod task;
+mod visual;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand};
+use driver::{Driver, text};
+use planner::Planner;
+use scenario::{Scenario, ScenarioRun};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+    time::Duration,
+};
+use tokio::{
+    process::Command,
+    time::{sleep, timeout},
+};
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(about = "Mobile UI automation and visual checks")]
+struct Cli {
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    Validate {
+        #[arg(long)]
+        case: PathBuf,
+    },
+    Run(Options),
+    Submit(Options),
+    Status {
+        id: Uuid,
+    },
+    Stop {
+        id: Uuid,
+    },
+    Matrix {
+        file: PathBuf,
+    },
+    #[command(hide = true)]
+    Library,
+    #[command(hide = true)]
+    CheckInput,
+}
+#[derive(Args)]
+struct Options {
+    #[arg(long)]
+    device: String,
+    #[arg(long)]
+    panel: Option<PathBuf>,
+    #[arg(long)]
+    case: Option<PathBuf>,
+    #[arg(long)]
+    app: Option<String>,
+    #[arg(long)]
+    labels: bool,
+    #[arg(long,default_value="hybrid",value_parser=["hybrid","agent","probe","inspect","replay"])]
+    mode: String,
+    #[arg(long)]
+    task: Option<String>,
+    #[arg(long,value_parser=["local","host","model"])]
+    planner: Option<String>,
+    #[arg(long)]
+    expect: Option<String>,
+    #[arg(long)]
+    open: bool,
+    #[arg(long)]
+    allow_ui: bool,
+    #[arg(long)]
+    allow_screen: bool,
+    #[arg(long)]
+    video: bool,
+    #[arg(long)]
+    evidence: bool,
+    #[arg(long)]
+    file: Option<String>,
+    #[arg(long)]
+    allow_crops: bool,
+}
+fn read_json(path: &Path) -> Result<Value> {
+    serde_json::from_slice(&fs::read(path).context("file_read_failed")?).context("invalid_json")
+}
+fn stamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+fn save(dir: &Path, v: &Value) -> Result<()> {
+    let tmp = dir.join("report.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    fs::rename(tmp, dir.join("report.json"))?;
+    Ok(())
+}
+fn begin_step(report: &mut Value) -> &mut Value {
+    let steps = report["steps"].as_array_mut().unwrap();
+    steps.push(json!({"index":steps.len()+1,"status":"running","monitored":0}));
+    steps.last_mut().unwrap()
+}
+fn reason(e: &anyhow::Error) -> String {
+    let s = e.to_string();
+    if s.len() <= 80
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        s
+    } else {
+        "runtime_error".into()
+    }
+}
+fn error(report: &mut Value, e: &anyhow::Error) {
+    let r = reason(e);
+    let status = if r == "stop_requested" {
+        "stopped"
+    } else {
+        "error"
+    };
+    if let Some(s) = report["steps"]
+        .as_array_mut()
+        .and_then(|steps| steps.last_mut())
+        && s["status"] == "running"
+    {
+        s["status"] = json!(status)
+    }
+    report["status"] = json!(status);
+    report["reason"] = json!(r);
+}
+async fn run_case(s: &Scenario, mut engine: ScenarioRun<'_>, report: &mut Value) -> Result<()> {
+    report["scenario"] = json!(s.name);
+    let mut verdict = "pass";
+    for spec in &s.steps {
+        let mut publish = engine
+            .driver
+            .live_progress(report, spec.watch == Some(true));
+        let step = begin_step(report);
+        let status = engine.run_step(spec, step, &mut publish).await?;
+        step["status"] = json!(status);
+        engine.driver.progress(report)?;
+        if status == "fail" {
+            verdict = "fail";
+            break;
+        }
+        if status == "review" {
+            verdict = "review";
+        }
+    }
+    report["status"] = json!(verdict);
+    Ok(())
+}
+
+async fn library() -> Result<u8> {
+    let mut d = Driver::library();
+    let v = d.receive().await?;
+    d.batch = v["batch"] == true;
+    d.monitor = v["monitor"] == true;
+    let mut report = json!({"status":"running","steps":[]});
+    let result = timeout(Duration::from_secs(120), async {
+        let planner = if v["callback"] == true {
+            Planner::Callback
+        } else {
+            Planner::Local
+        };
+        if v["case"] != Value::Null {
+            let s = Scenario::parse(v["case"].clone())?;
+            run_case(
+                &s,
+                ScenarioRun {
+                    app: &s.app,
+                    driver: &mut d,
+                    planner,
+                    video: v["video"] == true,
+                    evidence: v["evidenceDir"].as_str().map(Path::new),
+                },
+                &mut report,
+            )
+            .await?;
+            Ok(vec![])
+        } else {
+            let input = &v["input"];
+            task::Task {
+                app: text(input, "app"),
+                task: text(input, "task"),
+                expect: input["expect"].as_str(),
+                planner,
+                screen: v["sendScreen"] == true,
+                open: v["open"] == true,
+            }
+            .run(&mut d, &mut report)
+            .await
+        }
+    })
+    .await
+    .context("run_timeout")
+    .and_then(|r| r);
+    if let Err(e) = &result {
+        error(&mut report, e)
+    }
+    d.send(json!({"op":"finish","report":report,"readings":result.as_ref().ok(),"error":result.as_ref().err().map(reason)})).await?;
+    Ok(0)
+}
+
+impl Options {
+    fn validate(&mut self, background: bool) -> Result<Option<Scenario>> {
+        ensure!(!self.device.is_empty(), "invalid_run");
+        if self.task.is_some() {
+            ensure!(
+                !background
+                    && self.app.is_some()
+                    && self.mode == "hybrid"
+                    && self.case.is_none()
+                    && !self.labels
+                    && self.file.is_none()
+                    && !self.video
+                    && !self.evidence
+                    && !self.allow_crops,
+                "task_requires_run_and_app"
+            );
+            let p = self.planner.get_or_insert("local".to_owned());
+            ensure!(p == "local" || self.allow_ui, "ui_permission_required");
+            ensure!(!self.allow_screen || p == "model", "screen_requires_model");
+            self.mode = "task".into();
+        } else {
+            ensure!(
+                self.planner.is_none()
+                    && !self.open
+                    && self.expect.is_none()
+                    && !self.allow_ui
+                    && !self.allow_screen,
+                "task_required"
+            )
+        }
+        ensure!(
+            self.panel.as_ref().is_none_or(|p| p.is_absolute()),
+            "bound_panel_path_required"
+        );
+        match self.mode.as_str() {
+            "inspect" => ensure!(!background && self.app.is_some(), "inspect_requires_app"),
+            "task" => {}
+            _ => ensure!(self.app.is_none() && !self.labels, "app_is_defined_in_case"),
+        }
+        if self.mode == "replay" {
+            ensure!(
+                self.file.is_some() && self.panel.is_none(),
+                "argent_recording_required"
+            )
+        }
+        if self.mode == "agent" {
+            ensure!(self.allow_crops, "crop_permission_required")
+        }
+        if matches!(self.mode.as_str(), "hybrid" | "agent") {
+            return Ok(Some(Scenario::parse(read_json(
+                self.case.as_deref().context("case_required")?,
+            )?)?));
+        }
+        ensure!(self.case.is_none(), "case_not_used_by_mode");
+        Ok(None)
+    }
+    async fn execute(
+        &self,
+        d: &mut Driver,
+        case: Option<&Scenario>,
+        dir: &Path,
+        report: &mut Value,
+    ) -> Result<Option<Vec<Value>>> {
+        report["capabilities"] = d.call("probe", Value::Null).await?;
+        d.progress(report)?;
+        match self.mode.as_str() {
+            "probe" => report["status"] = json!("pass"),
+            "inspect" => {
+                let nodes = d.nodes(self.app.as_deref().unwrap()).await?;
+                let mut selectors = vec![];
+                for n in nodes {
+                    if n.label("identifier").is_empty()
+                        && (!self.labels || n.label("label").is_empty())
+                    {
+                        continue;
+                    }
+                    let mut item = json!({"id":n.get("identifier"),"kind":n.get("kind"),"selected":n.get("selected")});
+                    if self.labels {
+                        item["label"] = n.get("label").clone();
+                    }
+                    selectors.push(item);
+                }
+                println!("{}", json!({"selectors":selectors}));
+                report["status"] = json!("pass");
+            }
+            "replay" => {
+                let replay = d.call("replay", json!(self.file)).await?;
+                report["status"] = json!(if replay["ok"] == true { "pass" } else { "fail" });
+                report["replay"] = replay;
+            }
+            _ => {
+                ensure!(
+                    report["capabilities"]["automation"] == true,
+                    "unsupported_device"
+                );
+                if let Some(s) = case {
+                    let planner = if self.mode == "agent" {
+                        Planner::Model
+                    } else {
+                        Planner::Local
+                    };
+                    run_case(
+                        s,
+                        ScenarioRun {
+                            driver: d,
+                            app: &s.app,
+                            planner,
+                            video: self.video,
+                            evidence: self.evidence.then_some(dir),
+                        },
+                        report,
+                    )
+                    .await?;
+                } else {
+                    let planner = match self.planner.as_deref() {
+                        Some("model") => Planner::Model,
+                        Some("host") => Planner::Host,
+                        _ => Planner::Local,
+                    };
+                    report["planner"] = json!(self.planner);
+                    let t = task::Task {
+                        app: self.app.as_deref().unwrap(),
+                        task: self.task.as_deref().unwrap(),
+                        expect: self.expect.as_deref(),
+                        planner,
+                        screen: self.allow_screen,
+                        open: self.open,
+                    };
+                    return Ok(Some(t.run(d, report).await?));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(".runs")
+}
+fn prepare(dir: &Path) -> Result<()> {
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.recursive(true).create(dir)?;
+    Ok(())
+}
+async fn stop_requested(dir: &Path) -> Result<()> {
+    let marker = dir.join("stop");
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let terminated = async {
+        #[cfg(unix)]
+        {
+            term.recv().await;
+        }
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+    _=tokio::signal::ctrl_c()=>{},
+    _=terminated=>{},
+    _=async{while !marker.exists(){sleep(Duration::from_millis(80)).await}}=>{}
+    }
+    Ok(())
+}
+async fn run(mut opts: Options, background: bool) -> Result<u8> {
+    let case = opts.validate(background)?;
+    let worker = env::var("MOBILE_AGENT_CHILD_ID")
+        .ok()
+        .map(|id| Uuid::parse_str(&id))
+        .transpose()?;
+    let id = worker.unwrap_or_else(Uuid::new_v4).to_string();
+    let dir = root().join(&id);
+    let hash = visual::hash(opts.device.as_bytes());
+    let mut report = json!({
+        "id": id, "status": "queued", "mode": opts.mode, "deviceHash": hash,
+        "driver": if opts.panel.is_some() {"panel"} else {"argent"},
+        "started": stamp(), "steps": [], "released": false
+    });
+    if worker.is_none() {
+        prepare(&dir)?;
+        save(&dir, &report)?;
+    }
+    if background {
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.arg("run")
+            .args(env::args_os().skip(2))
+            .env("MOBILE_AGENT_CHILD_ID", &id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.spawn().context("worker_start_failed")?;
+        println!("{}", json!({"id":id,"status":"queued"}));
+        return Ok(0);
+    }
+    let lock = root().join(format!("{hash}.lock"));
+    let mut held = false;
+    let result = async {
+        use std::io::Write;
+        let mut file = fs::File::create_new(&lock).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!("device_busy")
+            } else {
+                e.into()
+            }
+        })?;
+        held = true;
+        file.write_all(id.as_bytes())?;
+        report["status"] = json!("running");
+        save(&dir, &report)?;
+        let mut d = Driver::launch(&opts.device, opts.panel.as_deref(), &dir, &id)?;
+        let outcome = tokio::select! {
+            biased;
+            stop = stop_requested(&dir) => stop.and_then(|_| Err(anyhow::anyhow!("stop_requested"))),
+            res = timeout(Duration::from_secs(120), opts.execute(&mut d, case.as_ref(), &dir, &mut report)) => {
+                res.context("run_timeout").and_then(|r| r)
+            }
+        };
+        let close = d.close().await;
+        let readings = outcome?;
+        close?;
+        Ok::<_, anyhow::Error>(readings)
+    }.await;
+    if held {
+        fs::remove_file(&lock)?;
+        report["released"] = json!(true);
+    }
+    if let Err(e) = &result {
+        error(&mut report, e);
+    }
+    report["finished"] = json!(stamp());
+    save(&dir, &report)?;
+    let mut out = json!({"id":id,"status":report["status"],"file":dir.join("report.json")});
+    if let Some(r) = report.get("reason") {
+        out["reason"] = r.clone();
+    }
+    if let Ok(Some(readings)) = result {
+        out["readings"] = json!(readings);
+    }
+    println!("{out}");
+    Ok(match text(&report, "status") {
+        "pass" => 0,
+        "fail" => 1,
+        "review" => 2,
+        "stopped" => 4,
+        _ => 3,
+    })
+}
+async fn entry() -> Result<u8> {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) if !e.use_stderr() => {
+            e.print()?;
+            return Ok(0);
+        }
+        Err(_) => bail!("invalid_command"),
+    };
+    match cli.command {
+        Action::Validate { case } => {
+            let s = Scenario::parse(read_json(&case)?)?;
+            println!("{}", json!({"valid":true,"steps":s.steps.len()}));
+        }
+        Action::Run(opts) => return run(opts, false).await,
+        Action::Submit(opts) => return run(opts, true).await,
+        Action::Stop { id } | Action::Status { id } => {
+            let dir = root().join(id.to_string());
+            let report = read_json(&dir.join("report.json"))?;
+            if matches!(cli.command, Action::Stop { .. }) && report["finished"].is_null() {
+                fs::write(dir.join("stop"), "")?;
+                println!("{}", json!({"id":id.to_string(),"stopRequested":true}));
+            } else {
+                println!("{report}");
+            }
+        }
+        Action::Matrix { file } => {
+            let result = matrix::run(read_json(&file)?).await;
+            if let Err(e) = &result {
+                eprintln!("{}", reason(e));
+            }
+            return result;
+        }
+        Action::Library => return library().await,
+        Action::CheckInput => {
+            Scenario::parse(serde_json::from_reader(std::io::stdin())?)?;
+        }
+    }
+    Ok(0)
+}
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match entry().await {
+        Ok(code) => code.into(),
+        Err(e) => {
+            println!("{}", json!({"status":"error","reason":reason(&e)}));
+            3.into()
+        }
+    }
+}

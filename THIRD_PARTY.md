@@ -1,11 +1,13 @@
 # Third-party components
 
-This repository contains source code and an npm lockfile. It does not ship device binaries, preinstalled dependencies, model weights or access credentials. Install dependencies from their publishers with `npm ci --ignore-scripts`.
+This repository contains source code and Cargo and npm lockfiles. It does not ship device binaries, preinstalled dependencies, model weights or access credentials. Install dependencies from their publishers with `cargo build --release --locked` and `npm ci --ignore-scripts`.
+
+The [Rust manifest](Cargo.toml) lists the runtime dependencies, including Tokio, serde, reqwest, image and clap. [Cargo.lock](Cargo.lock) pins the complete dependency graph. Use `cargo metadata --locked --format-version 1` to inspect individual packages and license metadata.
 
 | Component | Purpose | Terms |
 | --- | --- | --- |
 | [@swmansion/argent](https://github.com/software-mansion/argent#license) 0.38.0 | Device SDK and test replay | Apache-2.0 for source, separate proprietary terms for specific binaries. See the additional terms in the installed package's LICENSE. |
-| [pngjs](https://github.com/pngjs/pngjs/blob/main/LICENSE) 7.0.0 | PNG decoding, cropping and encoding | MIT |
+| [pngjs](https://github.com/pngjs/pngjs/blob/main/LICENSE) 7.0.0 | Node.js model callbacks and test fixtures | MIT |
 | [argent-cloud](https://www.npmjs.com/package/argent-cloud) 1.9.2 and its platform packages | Transitive dependency of Argent | Proprietary. See LICENSE in the installed package. Installing the dependency does not require using a cloud session. |
 
 Use the upstream installers. Do not redistribute Argent device executables, dynamic libraries or Argent Cloud binaries as part of a release, container image or dependency cache without separate authorization. Review the exact version's terms before distributing bundled software.

@@ -4,7 +4,6 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { readFile } from 'node:fs/promises'
 import { PNG } from 'pngjs'
 import { runScenario, validateScenario } from '../index.mjs'
-import { assessClip } from '../src/recording.mjs'
 
 const app = 'org.example.sandbox'
 const frame = { x: 0.1, y: 0.2, width: 0.5, height: 0.3 }
@@ -117,17 +116,14 @@ test('最后复核后仍响应停止，未知回执不重发', async () => {
   assert.equal(f.taps.length, 1)
 })
 
-test('录像检测短时回退和空档', () => {
-  const frames = Array.from({ length: 26 }, (_, i) => ({ pts: i * 100, pixels: Buffer.alloc(24, i ? 255 : 0) }))
-  assert.equal(assessClip(frames, 250).status, 'pass')
-  assert.equal(assessClip(frames.filter(f => f.pts < 300 || f.pts > 800), 250).reason, 'sampling_gap')
-  frames[9].pixels.fill(0)
-  assert.equal(assessClip(frames, 250).firstDifference, 900)
-})
-
 test('不依赖面板的通用驱动连续截图路径完成真实两秒窗口', async () => {
   const f = fixture()
+  const patches = new Map()
+  f.keepPatch = (name, bytes) => patches.set(name, PNG.sync.read(bytes))
   const report = await runScenario({ ...plan, steps: [{ ...plan.steps[0], watch: true }] }, f)
+  assert.equal(patches.get('1-before.png').width, 50)
+  assert.equal(patches.get('1-after.png').data[0], 255)
+  assert.equal(patches.get('1-live-1.png').height, 30)
   assert.equal(report.status, 'pass')
   assert.equal(report.steps[0].process.windowMs, 2000)
   assert.ok(report.steps[0].process.samples.length >= 8)

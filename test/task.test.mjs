@@ -143,25 +143,3 @@ test('模型整屏字节只有显式允许时才交给规划器，隐藏密码�
     await assert.rejects(runTask({ app, task }, { ...f, sendScreen }), /planner_stopped/)
   }
 })
-
-test('宿主回复必须对应本轮，不接受上一轮编号', async () => {
-  const { spawn } = await import('node:child_process')
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { hostPlanner } from './src/planner.mjs'
-    const host = hostPlanner()
-    try {
-      const result = await host.plan({ task: '导航', nodes: [], history: [] }, AbortSignal.timeout(3000))
-      console.log(result)
-    } catch (error) {
-      console.log(error.message)
-    } finally {
-      host.close()
-    }
-  `])
-  let stdout = ''
-  child.stdout.on('data', chunk => { stdout += chunk })
-  child.stdin.end('{"turn":0,"action":"tap","ref":1}\n')
-  const [code] = await once(child, 'exit')
-  assert.equal(code, 0)
-  assert.match(stdout, /wrong_turn/)
-})

@@ -1,13 +1,13 @@
 # 用一句话操作手机
 
-选择测试设备和应用，输入一句话。任务入口不需要用例文件。运行前在项目目录执行 `npm ci --ignore-scripts --no-audit --no-fund`。DEVICE 是 UDID 或 Android serial。T3 本地 iOS 模拟器还需要给命令加上 `--panel "$PANEL"`，PANEL 为 Device 面板返回的绑定命令绝对路径，需先在该会话打开应用。普通终端默认走 Argent。
+选择测试设备和应用，输入一句话。任务入口不需要用例文件。先按[快速开始](README.zh-CN.md#快速开始)编译 Rust Release 版本并安装 Node.js 设备适配器依赖。DEVICE 是 UDID 或 Android serial。T3 本地 iOS 模拟器还需要给命令加上 `--panel "$PANEL"`，PANEL 为 Device 面板返回的绑定命令绝对路径，需先在该会话打开应用。普通终端默认走 Argent。
 
 ## 直接试用
 
 以下命令使用中文版 iOS 设置。先确认当前在设置首页，能看到「通用」。`--open` 仅启动指定应用，应用可能恢复到上次的页面。
 
 ```sh
-node cli.mjs run --device "$DEVICE" --panel "$PANEL" \
+./target/release/mobile-visual-agent run --device "$DEVICE" --panel "$PANEL" \
   --app com.apple.Preferences --open \
   --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' --expect 通用
 ```
@@ -27,7 +27,7 @@ node cli.mjs run --device "$DEVICE" --panel "$PANEL" \
 在运行环境配置 VISION_URL、VISION_MODEL 和按需设置的 VISION_TOKEN。地址须为兼容 Chat Completions 的完整 HTTPS 接口或本机回环 HTTP 地址。使用可信测试账号和服务。密钥不放入命令行或用例。
 
 ```sh
-node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
+./target/release/mobile-visual-agent run --device "$DEVICE" --app com.apple.Preferences --open \
   --planner model --allow-ui \
   --task '找出键盘选项在哪一页，读出那一页的标题，再回到设置首页' --expect 通用
 ```
@@ -39,7 +39,7 @@ node cli.mjs run --device "$DEVICE" --app com.apple.Preferences --open \
 可以直接告诉具备终端和设备工具的助手「用 Mobile Visual Agent 帮我找一下键盘选项在哪个设置页面，读出页面标题，再回到设置首页」。助手用 host 模式持有交互进程，用户不用输入协议内容。
 
 ```sh
-node cli.mjs run --device "$DEVICE" --panel "$PANEL" --app com.apple.Preferences \
+./target/release/mobile-visual-agent run --device "$DEVICE" --panel "$PANEL" --app com.apple.Preferences \
   --planner host --allow-ui --task '帮我找一下键盘选项在哪个设置页面，读出那个页面的标题，再回到设置首页' --expect 通用
 ```
 
