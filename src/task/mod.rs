@@ -8,7 +8,7 @@ use crate::{
     driver::{Driver, Node, text},
     planner::{Planner, Proposal, decide},
     suite::{Checks, Visual},
-    visual::{Watch, decode, hash, png},
+    visual::{Additional, Watch, WatchMode, decode, hash, png},
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use commands::validate_commands;
@@ -254,34 +254,50 @@ impl Task<'_> {
         tracking: Option<&Tracking>,
         bases: &mut Baselines,
     ) -> Result<()> {
+        let visual = self.checks.and_then(|c| c.visual);
         if let Some(spec) = tracking {
+            let rect = exec.current.frame.context("invalid_bounds")?;
+            let additional = match visual {
+                Some(Visual::White) => Some(Additional::White(rect)),
+                Some(Visual::Reversion) => Some(Additional::Reversion(rect, rect.crop(&s.image)?)),
+                _ => None,
+            };
             Tracked {
                 spec,
                 app: self.app,
             }
-            .run(&mut exec, bases, &s.image, &s.page.nodes, &mut |_| Ok(()))
+            .run(
+                &mut exec,
+                bases,
+                &s.image,
+                &s.page.nodes,
+                additional,
+                &mut |_| Ok(()),
+            )
             .await?;
             return Ok(());
         }
         let node = exec.current;
-        if matches!(
-            self.checks.and_then(|c| c.visual),
-            Some(Visual::Reversion | Visual::White)
-        ) {
+        if matches!(visual, Some(Visual::Reversion | Visual::White)) {
             let rect = node.frame.context("invalid_bounds")?;
             let before = rect.crop(&s.image)?;
-            let mut watch = Watch::new(&before, rect);
-            watch.check_white = matches!(self.checks.and_then(|c| c.visual), Some(Visual::White));
+            let mode = if matches!(visual, Some(Visual::White)) {
+                WatchMode::White
+            } else {
+                WatchMode::Reversion
+            };
+            let mut watch = Watch::new(&before, rect, mode);
             exec.dispatch(Some(&mut watch), None, &mut |_| Ok(()))
                 .await?;
             let after = exec.driver.image(None).await?;
             let step = &mut exec.step;
             step["process"] = watch.finish(&rect.crop(&after)?)?;
+            step["process"]["source"] = json!(visual);
             if let Some(dir) = self.checks.and_then(|c| c.evidence)
-                && let Some(i) = step["process"]["firstDifference"].as_u64()
+                && step["process"]["firstDifference"].is_u64()
             {
                 let name = format!("failure-{}.png", step["index"]);
-                std::fs::write(dir.join(&name), watch.failure_crop(i as usize)?)?;
+                std::fs::write(dir.join(&name), watch.failure_crop(&step["process"])?)?;
                 step["evidence"] = json!(name);
             }
         } else {

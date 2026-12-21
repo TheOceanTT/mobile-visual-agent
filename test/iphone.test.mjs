@@ -2,15 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-import { mkdir, writeFile, readFile, rm } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { writeFile, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { binary } from '../cli.mjs'
-import { helperPath, phoneTree } from '../src/driver/iphone.mjs'
+import { phoneTree } from '../src/driver/iphone.mjs'
 import { configureArgent } from '../src/driver/argent-server.mjs'
-import { app, description, iphone, askExit } from './support/cli.mjs'
+import { app, description, iphone, askExit, captureHelper } from './support/cli.mjs'
 import { feed, streaming, streamingGoal, watchPlan, located, observeResult, observeReply } from './support/stream.mjs'
 
 test('iPhone 发现、操作和释放复用带认证的常驻服务，显式连接优先', async t => {
@@ -178,23 +178,6 @@ test('真机未连 USB、关闭开发者模式、应用变化时均不点击', a
   assert.equal(f.state.taps, 0)
   assert.equal(f.state.owner, undefined)
 })
-
-// 用独立子进程模拟 USB 工具的事件协议。FFmpeg、Rust 采样和 SDK 均走实际链路。
-async function captureHelper(f, event) {
-  const path = await helperPath(f.env.ARGENT_HOME_DIR)
-  await mkdir(dirname(path), { recursive: true })
-  await rm(path + '.closed', { force: true })
-  await writeFile(path, `#!/usr/bin/env node
-const fs = require('node:fs')
-if (process.argv[2] !== '--name' || process.argv[3] !== 'Test’s iPhone') process.exit(2)
-function exit() { fs.writeFileSync(__filename + '.closed', 'closed'); process.exit(0) }
-process.on('SIGTERM', exit)
-process.stdin.on('end', exit).resume()
-console.log(JSON.stringify({event: 'awaiting_permission'}))
-console.log(JSON.stringify(${JSON.stringify(event)}))
-`, { mode: 0o700 })
-  return async () => assert.equal(await readFile(path + '.closed', 'utf8'), 'closed')
-}
 
 test('iPhone 只读观察自动连接采集工具，不启动应用、不调用截图，生成 HTML 后关闭采集', streaming, async t => {
   const f = await iphone(t)

@@ -213,13 +213,13 @@ impl Settings {
                     biased;
                     _ = sleep_until(deadline.into()) => break,
                     result = scheduler.receive(&samples,report), if scheduler.busy() => {
-                        result?;
-                        if let Some(c) = live.control() && let Some(answer) = report["replays"].as_array()
-                            .and_then(|v| v.last()).and_then(|r| r["answer"].as_str()) {
-                            c.answer(answer);
+                        if let (Some(c), Some(answer)) = (live.control(), result?) {
+                            c.answer(&answer);
                         }
                         save(dir,report)?;
                     },
+                    Some(query) = async { history.as_mut()?.next(&tracker.last, origin).await },
+                        if replay.is_none() => replay = Some(query),
                     next = live.after(tracker.last.sample.seq) => {
                         let frame = next?;
                         if frame.instant > deadline { break; }
@@ -227,7 +227,6 @@ impl Settings {
                         if let Some(video)=&recording {video.push(&tracker.last)?;}
                         if let Some(h)=&mut history{
                             h.record(&prev,&tracker.last);
-                            if replay.is_none(){replay=h.question(&tracker.last);}
                         }
                         window.add(prev,&tracker.last);
                         samples.push(tracker.last.sample.clone());
@@ -238,7 +237,10 @@ impl Settings {
                 if !scheduler.busy()
                     && let Some(query) = replay.take()
                 {
-                    scheduler.replay(query, &samples, report);
+                    let answer = scheduler.replay(query, &samples, report);
+                    if let (Some(c), Some(answer)) = (live.control(), answer) {
+                        c.answer(answer);
+                    }
                     save(dir, report)?;
                 } else if !scheduler.busy() && (baseline || window.ready(&tracker.last)) {
                     let batch = std::mem::replace(&mut window, Window::new(tracker.last.clone()));
@@ -249,6 +251,9 @@ impl Settings {
             live.health()
         }
         .await;
+        let queued = history
+            .as_mut()
+            .and_then(|h| h.close(&tracker.last, origin));
         report["stream"] = live.describe();
         drop(live);
         let max_gap = samples
@@ -271,9 +276,11 @@ impl Settings {
         if scheduler.busy() {
             scheduler.receive(&samples, report).await?;
         }
-        if let Some(query) = replay {
+        for query in replay.into_iter().chain(queued) {
             scheduler.replay(query, &samples, report);
-            scheduler.receive(&samples, report).await?;
+            if scheduler.busy() {
+                scheduler.receive(&samples, report).await?;
+            }
         }
         let quiet_tail = changes > 0 && tracker.last.sample.ms - window.first.sample.ms >= 500;
         if tracker.last.sample.seq > window.first.sample.seq

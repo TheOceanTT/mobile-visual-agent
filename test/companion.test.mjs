@@ -2,18 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { PNG } from 'pngjs'
 import { binary } from '../cli.mjs'
-import { app, fixture } from './support/cli.mjs'
+import { app, fixture, iphone, captureHelper } from './support/cli.mjs'
 import { feed, streaming, observeReply } from './support/stream.mjs'
 
-async function companion(t, args, setup) {
-  const f = await fixture(t)
-  f.state.streamUrl = await feed(t, 'mpjpeg', () => Number(f.state.flash || f.state.taps > 0))
-  setup?.(f.state)
+async function companion(t, args, setup, device = fixture) {
+  const f = await device(t)
+  f.state.streamUrl = await feed(t, 'mpjpeg', () => f.state.quiet ? undefined : Number(f.state.flash || f.state.taps > 0))
+  await setup?.(f.state, f)
   const child = spawn(binary, [...args(f), '--device', f.device, '--live', '--companion'], { env:f.env, timeout:15000 })
   t.after(() => { if (child.exitCode === null) child.kill() })
   const exited = once(child, 'close')
@@ -161,4 +161,76 @@ test('接管期间的视觉变化即便恢复也标记拦截，新指令只执�
   assert.equal(c.state.taps,1)
   assert.equal(report.steps[0].status,'stopped')
   assert.equal(report.steps[1].receipt,'acknowledged')
+})
+
+test('最后一步等待断言时接受插话，执行新指令并记录干预', streaming, async t => {
+  let ready = false, reads = 0
+  const c = await companion(t, f => ['run','--case',f.path], async (state, f) => {
+    await writeFile(f.path, JSON.stringify({version:1,app,name:'last',
+      steps:[{tap:{id:'go'},expect:[{label:'Ready'}]}]}))
+    state.roots = () => {
+      if (state.taps) reads++
+      return [{identifier:'go',label:state.taps ? ready ? 'Ready' : 'Loading' : '打开'}]
+    }
+  })
+  await c.command('resume')
+  for (let i=0; i<150 && reads<2; i++) await wait(20)
+  assert.ok(reads>=2)
+  await c.command('pause')
+  assert.ok((await c.command('say',{text:'确认go'})).ok)
+  ready = true
+  const report = await c.done(2)
+  assert.equal(report.reason,'operator_redirect')
+  assert.equal(report.interventions,1)
+  assert.equal(report.steps.find(s => s.action==='assert')?.status,'pass')
+  assert.equal(c.state.taps,1)
+})
+
+test('iPhone 按变化出帧，静止后追问无需等待下一帧', streaming, async t => {
+  let closed
+  const c = await companion(t, () => ['observe','--task','观察','--allow-screen','--seconds','3'],
+    async (state, f) => {
+      closed = await captureHelper(f, {event:'ready',device:"Test's iPhone",port:Number(new URL(state.streamUrl).port)})
+      state.observe = content => observeReply(content,'normal')
+    }, iphone)
+  await c.command('resume')
+  await c.phase('observing')
+  await wait(400)
+  c.state.flash = true
+  await wait(400)
+  c.state.quiet = true
+  await wait(300)
+  const last = await c.command('frame')
+  assert.ok((await c.command('question',{text:'刚才跳动了吗'})).ok)
+  let answer
+  for (let i=0; i<30 && !answer; i++) {
+    await wait(30)
+    answer = (await c.command('frame')).answer
+  }
+  assert.match(answer,/回看/)
+  const report = await c.done(2)
+  assert.equal(report.stream.onChange,true)
+  assert.equal(report.stream.frames,last.seq)
+  assert.equal(report.replays.length,1)
+  assert.equal(report.replays[0].frames.at(-1),last.seq)
+  assert.match(report.replays[0].answer,/回看/)
+  await closed()
+})
+
+test('静止设备只有一帧时明确告知无法回看，不向模型发送重复帧', streaming, async t => {
+  let closed
+  const c = await companion(t, () => ['observe','--task','观察','--allow-screen','--seconds','2'],
+    async (state, f) => {
+      closed = await captureHelper(f, {event:'ready',device:"Test's iPhone",port:Number(new URL(state.streamUrl).port)})
+    }, iphone)
+  c.state.quiet = true
+  await wait(250)
+  await c.command('resume')
+  await c.phase('observing')
+  assert.ok((await c.command('question',{text:'刚才的画面发生了什么变化'})).ok)
+  const report = await c.done(2)
+  assert.equal(report.replays[0].reason,'insufficient_frames')
+  assert.match(report.replays[0].answer,/画面不足/)
+  assert.equal(c.state.prompts.length,0)
+  await closed()
 })

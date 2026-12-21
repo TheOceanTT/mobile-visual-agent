@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::Cursor,
     path::Path,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::process::Command;
@@ -145,20 +146,79 @@ fn assess(samples: Vec<Sample>, covered: bool, short: &str) -> Value {
     };
     json!({"status":status,"reason":reason,"firstDifference":first,"largestGap":largest,"windowMs":WINDOW,"maxGapMs":GAP,"samples":samples})
 }
+// 同一步内正文和动作区域共用预算。逐帧时间戳独立保留，连续相同的像素只存一份。
+const PATCH_BUDGET: usize = 64 * 1024 * 1024;
+
 struct Frame {
     ms: i64,
     decoded: i64,
     delta: f64,
-    patch: RgbaImage,
+    patch: Option<Arc<RgbaImage>>,
+}
+
+#[derive(Default)]
+struct Series {
+    frames: Vec<Frame>,
+}
+impl Series {
+    fn record(
+        &mut self,
+        ms: i64,
+        decoded: i64,
+        delta: f64,
+        patch: Option<RgbaImage>,
+        remaining: &mut usize,
+    ) {
+        let patch = patch.and_then(|image| {
+            if let Some(previous) = self.last_patch()
+                && **previous == image
+            {
+                return Some(previous.clone());
+            }
+            *remaining = remaining.checked_sub(image.len())?;
+            Some(Arc::new(image))
+        });
+        self.frames.push(Frame {
+            ms,
+            decoded,
+            delta,
+            patch,
+        });
+    }
+    fn last_patch(&self) -> Option<&Arc<RgbaImage>> {
+        self.frames.last()?.patch.as_ref()
+    }
+    fn evidence(&self, seq: usize) -> Result<Vec<u8>> {
+        png(self.frames[seq - 1]
+            .patch
+            .as_ref()
+            .context("missing_failure_frame")?)
+    }
+}
+
+pub enum WatchMode {
+    Reversion,
+    White,
+    Content(Option<Additional>),
+}
+pub enum Additional {
+    White(Rect),
+    Reversion(Rect, RgbaImage),
+}
+struct Flash {
+    seq: usize,
+    evidence: Option<Vec<u8>>,
 }
 pub struct Watch<'a> {
     before: &'a RgbaImage,
     rect: Rect,
     origin: Option<i64>,
-    frames: Vec<Frame>,
-    pub check_white: bool,
-    pub track_content: bool,
-    first_white: Option<usize>,
+    primary: Series,
+    button: Series,
+    remaining: usize,
+    mode: WatchMode,
+    first_white: Option<Flash>,
+    first_flash: Option<Flash>,
 }
 fn blank(image: &RgbaImage) -> bool {
     let white = image
@@ -168,14 +228,16 @@ fn blank(image: &RgbaImage) -> bool {
     white as f64 >= image.width() as f64 * image.height() as f64 * 0.98
 }
 impl<'a> Watch<'a> {
-    pub fn new(before: &'a RgbaImage, rect: Rect) -> Self {
+    pub fn new(before: &'a RgbaImage, rect: Rect, mode: WatchMode) -> Self {
         Self {
             before,
             rect,
             origin: None,
-            frames: vec![],
-            check_white: false,
-            track_content: false,
+            primary: Series::default(),
+            button: Series::default(),
+            remaining: PATCH_BUDGET,
+            mode,
+            first_flash: None,
             first_white: None,
         }
     }
@@ -183,10 +245,10 @@ impl<'a> Watch<'a> {
         Ok(normalize(self.rect.crop(img)?, self.before))
     }
     pub fn content_changed(&self, patch: &RgbaImage) -> Result<bool> {
-        let Some(last) = self.frames.last() else {
-            return Ok(false);
+        let Some(last) = self.primary.last_patch() else {
+            return Ok(!self.primary.frames.is_empty());
         };
-        Ok(difference(&last.patch, patch)? >= 0.02)
+        Ok(difference(last, patch)? >= 0.02)
     }
     pub fn relocate(&mut self, rect: Rect) {
         self.rect = rect;
@@ -221,11 +283,38 @@ impl<'a> Watch<'a> {
         let ms = written - origin;
         let decoded = now() - origin;
         let delta = difference(self.before, &patch)?;
-        let seq = self.frames.len() + 1;
-        if self.first_white.is_none()
-            && (self.check_white && blank(img) || self.track_content && blank(&patch))
+        let seq = self.primary.frames.len() + 1;
+        if matches!(self.mode, WatchMode::Content(_)) && self.first_flash.is_none() && blank(&patch)
         {
-            self.first_white = Some(seq);
+            self.first_flash = Some(Flash {
+                seq,
+                evidence: evidence.map(|_| png(&patch)).transpose()?,
+            });
+        }
+        let white_rect = match &self.mode {
+            WatchMode::White => Some(self.rect),
+            WatchMode::Content(Some(Additional::White(rect))) => Some(*rect),
+            WatchMode::Content(Some(Additional::Reversion(rect, before))) => {
+                let button = rect.crop(img)?;
+                self.button.record(
+                    ms,
+                    decoded,
+                    difference(before, &button)?,
+                    Some(button),
+                    &mut self.remaining,
+                );
+                None
+            }
+            _ => None,
+        };
+        if let Some(rect) = white_rect
+            && self.first_white.is_none()
+            && blank(img)
+        {
+            self.first_white = Some(Flash {
+                seq,
+                evidence: evidence.map(|_| png(&rect.crop(img)?)).transpose()?,
+            });
         }
         let digest = hash(&patch);
         let mut entry = json!({"seq":seq,"ms":ms,"decodedMs":decoded,"delta":delta,"hash":digest});
@@ -240,41 +329,93 @@ impl<'a> Watch<'a> {
             entry["evidence"] = json!(name);
         }
         step["live"].as_array_mut().unwrap().push(entry);
-        self.frames.push(Frame {
+        self.primary.record(
             ms,
             decoded,
             delta,
-            patch,
-        });
+            (!matches!(self.mode, WatchMode::White)).then_some(patch),
+            &mut self.remaining,
+        );
         Ok(())
     }
-    pub fn failure_crop(&self, seq: usize) -> Result<Vec<u8>> {
-        png(&self.frames[seq - 1].patch)
+
+    pub fn failure_crop(&mut self, result: &Value) -> Result<Vec<u8>> {
+        let seq = result["firstDifference"]
+            .as_u64()
+            .context("missing_failure_frame")? as usize;
+        if result["source"] == "reversion" && result["checks"].is_object() {
+            return self.button.evidence(seq);
+        }
+        // 正文终态断言也可能失败，此时 reason 会变化，仍按首次异常帧取证。
+        let flash = if result["reason"] == "white_screen" {
+            self.first_white.as_mut()
+        } else {
+            self.first_flash.as_mut()
+        };
+        if let Some(f) = flash.filter(|f| f.seq == seq) {
+            return f.evidence.take().context("missing_failure_frame");
+        }
+        self.primary.evidence(seq)
+    }
+    fn white_result(&self) -> Value {
+        if let Some(flash) = &self.first_white {
+            return json!({"status":"fail","reason":"white_screen","firstDifference":flash.seq});
+        }
+        let frames = &self.primary.frames;
+        if frames.last().is_none_or(|f| f.ms < WINDOW) {
+            return review("short_stream");
+        }
+        if frames.windows(2).any(|f| {
+            f[1].ms <= f[0].ms || f[1].ms - f[0].ms > GAP || f[1].decoded - f[0].decoded > GAP
+        }) || frames.iter().any(|f| f.decoded - f.ms > GAP)
+        {
+            return review("sampling_gap");
+        }
+        json!({"status":"pass","windowMs":WINDOW})
     }
     pub fn finish(&self, after: &RgbaImage) -> Result<Value> {
-        if self.track_content
-            && let Some(i) = self.first_white
+        if let Some(flash) = &self.first_flash
             && !blank(self.before)
             && !blank(after)
         {
-            return Ok(json!({"status":"fail","reason":"white_flash","firstDifference":i}));
+            return Ok(json!({"status":"fail","reason":"white_flash","firstDifference":flash.seq}));
         }
-        if self.check_white {
-            if let Some(i) = self.first_white {
-                return Ok(json!({"status":"fail","reason":"white_screen","firstDifference":i}));
-            }
-            if self.frames.last().is_none_or(|f| f.ms < WINDOW) {
-                return Ok(review("short_stream"));
-            }
-            if self.frames.windows(2).any(|f| {
-                f[1].ms <= f[0].ms || f[1].ms - f[0].ms > GAP || f[1].decoded - f[0].decoded > GAP
-            }) || self.frames.iter().any(|f| f.decoded - f.ms > GAP)
-            {
-                return Ok(review("sampling_gap"));
-            }
-            return Ok(json!({"status":"pass","windowMs":WINDOW}));
+        if matches!(self.mode, WatchMode::White) {
+            return Ok(self.white_result());
         }
-        let sep = difference(self.before, after)?;
+        self.primary.reversion(self.before, after)
+    }
+
+    pub fn combine(&self, content: Value, screen: &RgbaImage) -> Result<Value> {
+        let WatchMode::Content(Some(check)) = &self.mode else {
+            return Ok(content);
+        };
+        let (name, extra) = match check {
+            Additional::White(_) => ("white", self.white_result()),
+            Additional::Reversion(rect, before) => (
+                "reversion",
+                self.button.reversion(before, &rect.crop(screen)?)?,
+            ),
+        };
+        let priority = |v: &Value| match v["status"].as_str() {
+            Some("fail") => 2,
+            Some("review") => 1,
+            _ => 0,
+        };
+        let (source, mut result) = if priority(&extra) >= priority(&content) {
+            (name, extra.clone())
+        } else {
+            ("content", content.clone())
+        };
+        result["source"] = json!(source);
+        result["checks"] = json!({"content":content, (name):extra});
+        Ok(result)
+    }
+}
+
+impl Series {
+    fn reversion(&self, before: &RgbaImage, after: &RgbaImage) -> Result<Value> {
+        let sep = difference(before, after)?;
         if sep < 0.02 {
             return Ok(review("visual_unconfirmed"));
         }
@@ -286,7 +427,14 @@ impl<'a> Watch<'a> {
             if f.decoded < f.ms - 1 || i > 0 && f.ms <= self.frames[i - 1].ms {
                 return Ok(review("invalid_frame_clock"));
             }
-            let selected = difference(after, &f.patch)? <= sep * 0.3;
+            let Some(patch) = &f.patch else {
+                // 已经观察到的回退仍然有效，缺帧只能阻止通过。
+                if samples.iter().any(|s: &Sample| s.state == "before") {
+                    return Ok(assess(samples, false, "frame_budget_exceeded"));
+                }
+                return Ok(review("frame_budget_exceeded"));
+            };
+            let selected = difference(after, patch)? <= sep * 0.3;
             if selected {
                 start.get_or_insert(f.ms);
             }
@@ -447,6 +595,7 @@ mod tests {
                 width: 1.,
                 height: 1.,
             },
+            WatchMode::Reversion,
         );
         let mut step = json!({"live":[]});
         for i in 0..count {
@@ -458,12 +607,85 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                let f = w.frames.last_mut().unwrap();
+                let f = w.primary.frames.last_mut().unwrap();
                 f.decoded = f.ms + lag;
             }
         }
         w.finish(&new).unwrap()
     }
+    const FULL: Rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: 1.,
+        height: 1.,
+    };
+
+    #[test]
+    fn repeated_pixels_keep_all_timestamps_under_budget() {
+        let old = RgbaImage::new(8, 8);
+        let new = RgbaImage::from_pixel(8, 8, image::Rgba([200; 4]));
+        let mut watch = Watch::new(&old, FULL, WatchMode::Reversion);
+        watch.remaining = new.len();
+        let mut step = json!({"live":[]});
+        for i in 0..=20 {
+            watch.receive_image(&new, i * 100, &mut step, None).unwrap();
+            watch.primary.frames.last_mut().unwrap().decoded = i * 100;
+        }
+        assert_eq!(watch.remaining, 0);
+        let result = watch.finish(&new).unwrap();
+        assert_eq!(result["status"], "pass");
+        assert_eq!(result["samples"].as_array().unwrap().len(), 21);
+    }
+
+    #[test]
+    fn budget_cannot_hide_failure_or_produce_pass() {
+        let old = RgbaImage::new(8, 8);
+        let new = RgbaImage::from_pixel(8, 8, image::Rgba([200; 4]));
+        for (capacity, expected) in [(1, "frame_budget_exceeded"), (2, "visual_reverted")] {
+            let mut watch = Watch::new(&old, FULL, WatchMode::Reversion);
+            watch.remaining = new.len() * capacity;
+            let mut step = json!({"live":[]});
+            for (i, img) in [&new, &old, &new].iter().enumerate() {
+                watch
+                    .receive_image(img, i as i64 * 100, &mut step, None)
+                    .unwrap();
+            }
+            assert_eq!(watch.remaining, 0);
+            assert!(watch.primary.last_patch().is_none());
+            let result = watch.finish(&new).unwrap();
+            assert_eq!(result["reason"], expected);
+            if capacity == 2 {
+                assert_eq!(decode(&watch.failure_crop(&result).unwrap()).unwrap(), old);
+            } else {
+                assert_eq!(result["status"], "review");
+            }
+        }
+    }
+
+    #[test]
+    fn white_screen_is_checked_even_without_cached_pixels() {
+        let old = RgbaImage::new(8, 8);
+        let white = RgbaImage::from_pixel(8, 8, image::Rgba([255; 4]));
+        let mut watch = Watch::new(
+            &old,
+            FULL,
+            WatchMode::Content(Some(Additional::White(FULL))),
+        );
+        watch.remaining = 0;
+        watch
+            .receive_image(&white, 0, &mut json!({"live":[]}), None)
+            .unwrap();
+        let result = watch
+            .combine(watch.finish(&white).unwrap(), &white)
+            .unwrap();
+        assert_eq!(
+            result["checks"]["content"]["reason"],
+            "frame_budget_exceeded"
+        );
+        assert_eq!(result["reason"], "white_screen");
+        assert_eq!(result["status"], "fail");
+    }
+
     #[test]
     fn full_window() {
         let v = measure(22, &[], None, 20);

@@ -3,11 +3,12 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { PNG } from 'pngjs'
+import { helperPath } from '../../src/driver/iphone.mjs'
 import { binary } from '../../cli.mjs'
 
 export const run = promisify(execFile)
@@ -27,6 +28,7 @@ export async function fixture(t) {
     if (req.url === '/artifacts/screen') {
       const img = new PNG({ width: 48, height: 32 })
       img.data.fill(state.taps ? 230 : 50)
+      state.paint?.(img)
       return res.end(PNG.sync.write(img))
     }
     let body = ''
@@ -129,4 +131,21 @@ export async function askExit(f, code, ...args) {
     assert.equal(err.code, code, err.stderr || err.stdout)
     return f.track(JSON.parse(err.stdout))
   })
+}
+
+// 用独立子进程模拟 USB 工具的事件协议。FFmpeg、Rust 采样和 SDK 均走实际链路。
+export async function captureHelper(f, event) {
+  const path = await helperPath(f.env.ARGENT_HOME_DIR)
+  await mkdir(dirname(path), { recursive: true })
+  await rm(path + '.closed', { force: true })
+  await writeFile(path, `#!/usr/bin/env node
+const fs = require('node:fs')
+if (process.argv[2] !== '--name' || process.argv[3] !== 'Test’s iPhone') process.exit(2)
+function exit() { fs.writeFileSync(__filename + '.closed', 'closed'); process.exit(0) }
+process.on('SIGTERM', exit)
+process.stdin.on('end', exit).resume()
+console.log(JSON.stringify({event: 'awaiting_permission'}))
+console.log(JSON.stringify(${JSON.stringify(event)}))
+`, { mode: 0o700 })
+  return async () => assert.equal(await readFile(path + '.closed', 'utf8'), 'closed')
 }

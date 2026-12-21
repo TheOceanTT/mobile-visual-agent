@@ -177,6 +177,7 @@ Run these from the project root. The first command validates all rows offline. T
 - **Goals**. The default parser accepts Chinese commands such as 打开, 点击, 读取, 确认 and 返回. For free-form tasks, [configure a model](#natural-language-tasks), use `--planner model` for both validation and execution, and pass `--allow-ui` at execution. Full screens require `--allow-screen`.
 - **Expectations**. Use a visible label, control ID, `显示关于本机` (About is visible), or `选中:浏览` (Browse is selected). The runtime checks the final controls independently. English headers are `id,task,expect,visual,reset`. Use the first worksheet, UTF-8 CSV or a Markdown table with outer pipes.
 - **Visual checks**. `reversion` checks each tapped region for a return to its earlier appearance. It cannot detect every flicker. `white` flags a frame if at least 98% of pixels have all RGB channels at or above 245. Light pages can trigger false positives. Both checks return `review` for insufficient samples. `no-alert` relies on alerts reported when reading the UI tree. Leave blank or use `none` for no additional check.
+- **Combined checks**. Pair `点击翻译，观察body变化` with `white` to check the body and full screen on the same frames, or with `reversion` to check the body and tapped region. Step details and `process.checks` show both results. A failure takes precedence over review. Both checks must pass for the step to pass.
 - **Recovery**. One device and optional stream serve the whole suite. After each case the runtime compares visible controls and selection with the starting page. If they differ, it runs the local reset commands, or tries up to eight Back actions when reset is blank. Each case has 120 seconds and recovery has 60 seconds. This does not roll back data. Dynamic labels can prevent a match.
 - **Results**. The next case runs after a failed assertion if recovery succeeds. Failed recovery, an unknown action receipt or a device error stops execution and marks remaining rows `skipped`. The CLI prints counts and paths to `report.html` and `report.json`. Use `--evidence` to save the target crop from a failed visual sample. Keep sensitive data out of case IDs.
 
@@ -210,8 +211,8 @@ Open the **Companion** link printed in the terminal and click 开始运行. The 
 
 - **Watch** the green action target and dashed blue observation region. Actions are previewed for 750 ms before final checks. A changed target turns red even if the original image returns.
 - **Take over** with Space to pause or resume, or Esc to pause. Operate the phone directly. Video and timeouts continue. Actions already sent cannot be recalled. Resume still requires a valid target. Click 结束任务 to cancel. Closing the tab leaves the run active.
-- **Redirect** with a [local Chinese command](TASKS.md) such as 点击通用，确认关于本机. Enter replaces the remaining plan in the same app and discards the old proposal. The new instruction stays local. Successful replacements mark the original run `review / operator_redirect`. Failures are preserved.
-- **Observe** with `ask --companion` or `observe --live --companion` under the existing model permissions. Ask about the last five seconds of the selected region. The question and crops go to the configured model. The observation panel allows stopping but cannot dispatch device actions.
+- **Redirect** with a [local Chinese command](TASKS.md) such as 点击通用，确认关于本机. Enter replaces the remaining plan in the same app and discards the old proposal. The new instruction stays local. Successful replacements mark the original run `review / operator_redirect`. Failures are preserved. You can redirect during the final assertion. The session stops accepting commands when it finishes.
+- **Observe** with `ask --companion` or `observe --live --companion` under the existing model permissions. Ask about the last five seconds of the selected region. The question and crops go to the configured model. The observation panel allows stopping but cannot dispatch device actions. Follow-ups use buffered frames even while the screen is idle. Fewer than two frames in the last five seconds produces an insufficient-samples notice.
 
 The companion enables live video for `run` and `ask`. An explicit `--stream-url` works where supported. Use foreground sessions only. Background submissions, T3 panels and suites are unsupported. The link expires at the end of the run. Check the terminal and HTML report for results.
 
@@ -243,6 +244,8 @@ Add `"watch": true` to a tap in a fixed scenario. The runtime crops the original
 - **Fail** if a sample returns to the original appearance or the UI assertions fail.
 - **Review** if the transition is ambiguous, coverage is too short, or sampling gaps, delivery gaps or decoding lag exceed 250 ms.
 - **Pass** when the assertions hold and the samples cover the window without a detected reversal.
+
+Each step budgets 64 MiB for historical crop pixels shared across reversal checks. Identical consecutive crops share storage and retain individual timestamps. Missing pixels in the decision window yield `review / frame_budget_exceeded`. Detected reversals and white screens still fail. Decoding, active frames and reports use additional memory.
 
 In the [Rust simulator run](VERIFICATION.md), each watched step produced 17–20 samples in two seconds. Events between samples can be missed. Animations, overlays and moving layouts can make a result inconclusive.
 

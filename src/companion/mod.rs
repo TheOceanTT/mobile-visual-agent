@@ -89,11 +89,13 @@ impl Companion {
                             .frame(&gate, interactive, req["seq"].as_u64())
                             .await?
                     } else {
-                        if action == "stop" {
-                            std::fs::write(&stop, "")?;
-                        }
                         match handle.command(action, req["text"].as_str(), interactive) {
-                            Ok(()) => json!({"ok":true}),
+                            Ok(()) => {
+                                if action == "stop" {
+                                    std::fs::write(&stop, "")?;
+                                }
+                                json!({"ok":true})
+                            }
                             Err(e) => json!({"error":crate::report::reason(&e)}),
                         }
                     };
@@ -153,6 +155,7 @@ impl Control {
     fn command(&self, action: &str, text: Option<&str>, interactive: bool) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         ensure!(!s.stopped, "stop_requested");
+        ensure!(s.phase != "finished", "session_finished");
         match action {
             "stop" => s.stopped = true,
             "pause" if interactive => s.paused = true,
@@ -220,11 +223,21 @@ impl Control {
         }
     }
     pub async fn wait(&self) -> Result<()> {
+        self.wait_for_resume(false).await
+    }
+    pub async fn finish(&self) -> Result<()> {
+        self.wait_for_resume(true).await
+    }
+    async fn wait_for_resume(&self, finishing: bool) -> Result<()> {
         loop {
             {
                 let mut s = self.0.lock().unwrap();
                 Self::check(&mut s)?;
                 if !s.paused {
+                    // 最后一次取指令和关闭入口必须原子完成，否则已确认的插话会落在两者之间。
+                    if finishing {
+                        s.phase = "finished";
+                    }
                     return Ok(());
                 }
             }
@@ -245,5 +258,26 @@ impl Control {
         ensure!(!s.paused, "operator_paused");
         s.phase = "sent";
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finish_consumes_redirect_or_closes_input() {
+        let control = Control::default();
+        control.command("say", Some("确认打开"), true).unwrap();
+        let redirect = control
+            .finish()
+            .await
+            .unwrap_err()
+            .downcast::<Redirect>()
+            .unwrap();
+        assert_eq!(redirect.0, "确认打开");
+        control.finish().await.unwrap();
+        let rejected = control.command("say", Some("确认打开"), true).unwrap_err();
+        assert_eq!(rejected.to_string(), "session_finished");
     }
 }

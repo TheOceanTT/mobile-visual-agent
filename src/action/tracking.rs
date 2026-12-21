@@ -2,7 +2,7 @@ use crate::{
     action::Execution,
     driver::{Driver, Node},
     selector::Selector,
-    visual::{Rect, Watch, difference, hash, normalize, png},
+    visual::{Additional, Rect, Watch, WatchMode, difference, hash, normalize, png},
 };
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
@@ -67,6 +67,7 @@ impl Tracked<'_> {
         bases: &mut Baselines,
         before: &RgbaImage,
         nodes: &[Node],
+        additional: Option<Additional>,
         publish: &mut impl FnMut(&Value) -> Result<()>,
     ) -> Result<()> {
         self.spec.validate()?;
@@ -86,8 +87,7 @@ impl Tracked<'_> {
         }
         exec.step["watchBefore"] = json!(rect);
         exec.step["before"] = json!(hash(&before));
-        let mut watch = Watch::new(&before, rect);
-        watch.track_content = true;
+        let mut watch = Watch::new(&before, rect, WatchMode::Content(additional));
         exec.dispatch(Some(&mut watch), Some(self), publish).await?;
         let nodes = exec.driver.nodes(self.app).await?;
         let (node, end) = self.spec.locate(&nodes)?;
@@ -125,11 +125,11 @@ impl Tracked<'_> {
             result["status"] = json!("fail");
             result["reason"] = json!(reason);
         }
-        exec.step["process"] = result;
+        exec.step["process"] = watch.combine(result, &image)?;
         if let Some(dir) = exec.evidence {
-            if let Some(i) = exec.step["process"]["firstDifference"].as_u64() {
+            if exec.step["process"]["firstDifference"].is_u64() {
                 let name = format!("failure-{}.png", exec.step["index"]);
-                std::fs::write(dir.join(&name), watch.failure_crop(i as usize)?)?;
+                std::fs::write(dir.join(&name), watch.failure_crop(&exec.step["process"])?)?;
                 exec.step["evidence"] = json!(name);
             }
             for (name, img) in [("before", &before), ("after", &raw)] {

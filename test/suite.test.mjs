@@ -111,3 +111,35 @@ test('没有采样的视觉用例需要复核，选中断言独立判断', async
   assert.equal(failed.summary.fail, 1)
   assert.equal(f.state.taps, 0)
 })
+
+for (const [visual, reason] of [['无白屏','white_screen'], ['无回退','visual_reverted']]) {
+  test('观察正文时仍独立检查' + visual + '，同一动作只派发一次', async t => {
+    const f = await fixture(t)
+    const path = f.path + '.csv'
+    await writeFile(path, 'id,task,expect,visual\nA,"点击打开，观察body变化",返回,' + visual + '\n')
+    f.state.roots = () => [
+      {identifier:'go',label:f.state.taps % 2 ? '返回' : '打开'},
+      {identifier:'body',label:'正文',frame:{x:0,y:0,width:.08,height:.08}}
+    ]
+    let frames = 0
+    f.state.paint = img => {
+      if (f.state.taps !== 1 || ++frames !== 5) return
+      img.data.fill(visual === '无白屏' ? 255 : 50)
+      for (let y=0; y<3; y++) img.data.fill(230, y*img.width*4, (y*img.width+4)*4)
+    }
+    const out = await nonzero(f,1,path,'--app',app,'--device',f.device,'--evidence')
+    const [row] = JSON.parse(await readFile(out.file)).cases
+    const [step] = row.steps
+    assert.equal(row.reason,reason)
+    assert.equal(step.process.checks.content.status,'pass')
+    assert.equal(step.process.checks[row.visual].reason,reason)
+    const html = await readFile(out.html,'utf8')
+    assert.match(html,/content · pass/)
+    assert.ok(html.includes(row.visual+' · fail '+reason))
+    assert.equal(step.process.firstDifference,5)
+    assert.equal(f.state.taps,2)
+    const image = PNG.sync.read(await readFile(join(dirname(out.file),'case-1',step.evidence)))
+    assert.equal(image.data[0],visual === '无白屏' ? 255 : 50)
+    assert.equal(image.width,25)
+  })
+}

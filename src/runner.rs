@@ -248,6 +248,10 @@ impl Options {
                         Ok::<_, anyhow::Error>(Some(t.run(d, report).await?))
                     }
                     .await;
+                    let result = match (result, d.control()) {
+                        (Ok(readings), Some(control)) => control.finish().await.map(|()| readings),
+                        (outcome, _) => outcome,
+                    };
                     match result {
                         Err(e) if e.is::<crate::companion::Redirect>() => {
                             replacement = Some(e.downcast::<crate::companion::Redirect>()?.0);
@@ -258,6 +262,8 @@ impl Options {
                                 step["status"] = json!("stopped");
                                 step["reason"] = json!("operator_redirect");
                             }
+                            report["status"] = json!("running");
+                            report.as_object_mut().unwrap().remove("reason");
                             report["interventions"] =
                                 json!(report["interventions"].as_u64().unwrap_or(0) + 1);
                             d.progress(report)?;

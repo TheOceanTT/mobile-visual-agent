@@ -201,6 +201,7 @@ impl Suite {
 }
 
 fn evaluate(row: &mut Value, visual: Option<Visual>) {
+    let requested = json!(visual);
     let mut seen = false;
     let mut result = None;
     for step in row["steps"].as_array().unwrap() {
@@ -208,7 +209,10 @@ fn evaluate(row: &mut Value, visual: Option<Visual>) {
         if !process.is_object() {
             continue;
         }
-        seen = true;
+        seen |= process["source"] == requested
+            || requested
+                .as_str()
+                .is_some_and(|name| process["checks"][name].is_object());
         if process["status"] == "fail" || process["status"] == "review" && result.is_none() {
             result = Some((process["status"].clone(), process["reason"].clone()));
         }

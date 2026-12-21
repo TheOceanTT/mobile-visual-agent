@@ -69,6 +69,17 @@ pub fn finish(dir: &Path, report: &mut Value) -> Result<()> {
                     escape(text(&step["process"], "status"))
                 )?;
             }
+            if let Some(checks) = step["process"]["checks"].as_object() {
+                for (name, check) in checks {
+                    write!(
+                        details,
+                        "<br>{} · {} {}",
+                        escape(name),
+                        escape(text(check, "status")),
+                        escape(text(check, "reason"))
+                    )?;
+                }
+            }
             details.push_str("</li>");
         }
         if !details.is_empty() {

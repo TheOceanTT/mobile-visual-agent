@@ -181,8 +181,13 @@ impl ScenarioRun<'_> {
         Ok(true)
     }
     async fn expect(&mut self, spec: &Step) -> Result<bool> {
-        let until = Instant::now() + Duration::from_secs(8);
+        let mut until = Instant::now() + Duration::from_secs(8);
         loop {
+            if let Some(c) = self.driver.control() {
+                let start = Instant::now();
+                c.wait().await?;
+                until += start.elapsed();
+            }
             if self.matches(spec).await? {
                 return Ok(true);
             }
@@ -348,7 +353,7 @@ impl ScenarioRun<'_> {
                 ensure!(before == patch, "stale_target");
             }
             verify_target(&initial, &current)?;
-            let mut watch = Watch::new(&before, rect);
+            let mut watch = Watch::new(&before, rect, WatchMode::Reversion);
             let mut exec = Execution {
                 driver: self.driver,
                 current: &current,
@@ -357,13 +362,12 @@ impl ScenarioRun<'_> {
                 evidence: self.evidence,
             };
             if let Some(target) = &tracking {
-                target.run(&mut exec, bases, &img, &nodes, publish).await?;
+                target
+                    .run(&mut exec, bases, &img, &nodes, None, publish)
+                    .await?;
             } else {
                 exec.dispatch(watched.then_some(&mut watch), None, publish)
                     .await?;
-            }
-            if let Some(c) = self.driver.control() {
-                c.wait().await?;
             }
             if !self.expect(spec).await? {
                 return Ok(false);

@@ -94,10 +94,25 @@ impl Scheduler {
         self.send(points, info, None, samples, report);
     }
 
-    pub fn replay(&mut self, replay: Replay, samples: &[Sample], report: &mut Value) {
-        let info = json!({"startMs":replay.points[0].sample.ms,
+    pub fn replay(
+        &mut self,
+        replay: Replay,
+        samples: &[Sample],
+        report: &mut Value,
+    ) -> Option<&'static str> {
+        let mut info = json!({"startMs":replay.points[0].sample.ms,
             "endMs":replay.points.last().unwrap().sample.ms});
+        if replay.points.len() < 2 {
+            let answer = "最近五秒可回看的画面不足，请稍后重试。";
+            eprintln!("{answer}");
+            info["answer"] = json!(answer);
+            info["reason"] = json!("insufficient_frames");
+            info["result"] = json!({"finding":"uncertain"});
+            report["replays"].as_array_mut().unwrap().push(info);
+            return Some(answer);
+        }
         self.send(replay.points, info, Some(replay.question), samples, report);
+        None
     }
 
     fn send(
@@ -162,7 +177,11 @@ impl Scheduler {
         });
     }
 
-    pub async fn receive(&mut self, samples: &[Sample], report: &mut Value) -> Result<()> {
+    pub async fn receive(
+        &mut self,
+        samples: &[Sample],
+        report: &mut Value,
+    ) -> Result<Option<String>> {
         let result = self
             .pending
             .join_next()
@@ -188,7 +207,7 @@ impl Scheduler {
             );
             eprintln!("{answer}");
             window["answer"] = json!(answer);
-            return Ok(());
+            return Ok(Some(answer));
         }
         self.previous = Some(d);
         let window = report["windows"]
@@ -205,6 +224,6 @@ impl Scheduler {
                 "fromMs":samples[(d.from_seq - samples[0].seq) as usize].ms,
                 "toMs":samples[(d.to_seq - samples[0].seq) as usize].ms})),
         }
-        Ok(())
+        Ok(None)
     }
 }
