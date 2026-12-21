@@ -14,6 +14,8 @@ export async function serve(input, output, options, finish) {
   let pending
   let recording = false
   const commands = {
+    discover: platform => driver.discover(platform, signal),
+    foreground: () => driver.foreground(signal),
     probe: () => driver.probe(signal),
     streamUrl: () => driver.streamUrl(signal),
     open: app => driver.open(app, signal),

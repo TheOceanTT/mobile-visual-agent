@@ -21,6 +21,16 @@ MVA=./target/release/mobile-visual-agent
 "$MVA" test examples/suite.xlsx --check
 ```
 
+## Ask in one sentence
+
+[Configure the model and screen access](docs/GUIDE.md#one-sentence-tasks), then open the app. While watching, type a follow-up such as “Did it just jump?”
+
+```sh
+"$MVA" "Check whether the reply streams smoothly and stays at the bottom"
+```
+
+Open the [HTML report](docs/GUIDE.md#observation-report) printed by the CLI. Set `MVA_EVIDENCE=1` for keyframes or `MVA_VIDEO=1` for a recording of the observed region.
+
 ## Test suites
 
 Use one row per case. Fill in **id, task and expect**. [Visual checks and recovery steps](docs/GUIDE.md#test-suites) are optional.
@@ -35,6 +45,6 @@ DEVICE='replace-with-simulator-udid'
 
 Open the `html` path printed by the CLI. The default uses screenshots. Install FFmpeg and add [`--live`](docs/REFERENCE.md#capture-and-video) for live video.
 
-[Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Verification](VERIFICATION.md)
+[Watch a streaming reply](docs/GUIDE.md#continuous-observation) · [Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Verification](VERIFICATION.md)
 
 [MIT + NO CLAUDE](LICENSE) · [Third-party components](THIRD_PARTY.md)

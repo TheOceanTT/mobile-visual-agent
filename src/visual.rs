@@ -28,7 +28,7 @@ impl Rect {
             && self.x + self.width <= 1.
             && self.y + self.height <= 1.
     }
-    fn bounds(self, img: &RgbaImage) -> Result<(u32, u32, u32, u32)> {
+    pub fn bounds(self, img: &RgbaImage) -> Result<(u32, u32, u32, u32)> {
         ensure!(self.valid(), "invalid_bounds");
         let w = img.width() as f64;
         let h = img.height() as f64;

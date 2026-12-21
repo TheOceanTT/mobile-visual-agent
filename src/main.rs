@@ -1,7 +1,10 @@
+mod ask;
 mod driver;
 mod live;
 mod matrix;
+mod observe;
 mod planner;
+mod report;
 mod scenario;
 mod suite;
 mod task;
@@ -33,8 +36,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Describe a phone task or a continuous visual check in one sentence
+    Ask(ask::Args),
     /// Run an Excel, CSV or Markdown test suite on one device
     Test(suite::Args),
+    /// Watch a live stream with a multimodal model, without controlling the device
+    Observe(observe::Args),
     Validate {
         #[arg(long)]
         case: PathBuf,
@@ -58,7 +65,15 @@ enum Action {
 #[derive(Args, Default)]
 struct Options {
     #[arg(skip)]
+    natural: bool,
+    #[arg(skip)]
+    json_output: bool,
+    #[arg(skip)]
+    allow_navigation: bool,
+    #[arg(skip)]
     suite: Option<suite::Suite>,
+    #[arg(skip)]
+    observation: Option<observe::Settings>,
     #[arg(long)]
     device: String,
     #[arg(long)]
@@ -222,10 +237,13 @@ async fn library() -> Result<u8> {
 impl Options {
     fn validate(&mut self, background: bool) -> Result<Option<Scenario>> {
         ensure!(!self.device.is_empty(), "invalid_run");
+        if self.observation.is_some() {
+            return Ok(None);
+        }
         if self.task.is_some() || self.suite.is_some() {
             ensure!(
                 !background
-                    && self.app.is_some()
+                    && (self.app.is_some() || self.natural)
                     && self.mode == "hybrid"
                     && self.case.is_none()
                     && !self.labels
@@ -364,9 +382,14 @@ impl Options {
                         _ => Planner::Local,
                     };
                     report["planner"] = json!(self.planner);
+                    let app = if self.natural {
+                        ask::foreground(d, self.app.as_deref()).await?
+                    } else {
+                        self.app.clone().context("task_requires_run_and_app")?
+                    };
                     let t = task::Task {
                         checks: None,
-                        app: self.app.as_deref().unwrap(),
+                        app: &app,
                         task: self.task.as_deref().unwrap(),
                         expect: self.expect.as_deref(),
                         planner,
@@ -423,7 +446,7 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     let hash = visual::hash(opts.device.as_bytes());
     let mut report = json!({
         "id": id, "status": "queued", "mode": opts.mode, "deviceHash": hash,
-        "driver": if opts.panel.is_some() {"panel"} else {"argent"},
+        "driver": if opts.observation.is_some() && opts.stream_url.is_some() {"stream"} else if opts.panel.is_some() {"panel"} else {"argent"},
         "started": stamp(), "steps": [], "released": false
     });
     if let Some(s) = &opts.suite {
@@ -462,6 +485,17 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         file.write_all(id.as_bytes())?;
         report["status"] = json!("running");
         save(&dir, &report)?;
+        if let Some(settings) = &opts.observation {
+            tokio::select! {
+                biased;
+                stop = stop_requested(&dir) => {
+                    stop?;
+                    bail!("stop_requested")
+                }
+                result = settings.execute(&opts, &dir, &id, &mut report) => result?,
+            }
+            return Ok(None);
+        }
         let mut d = Driver::launch(&opts.device, opts.panel.as_deref(), &dir, &id)?;
         let outcome = tokio::select! {
             biased;
@@ -495,8 +529,13 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     }
     save(&dir, &report)?;
     let mut out = json!({"id":id,"status":report["status"],"file":dir.join("report.json")});
-    if opts.suite.is_some() {
+    if opts.natural || opts.observation.is_some() {
+        report::write(&dir, &report)?;
+    }
+    if opts.natural || opts.observation.is_some() || opts.suite.is_some() {
         out["html"] = json!(dir.join("report.html"));
+    }
+    if opts.suite.is_some() || opts.observation.is_some() {
         out["summary"] = report["summary"].clone();
     }
     if let Some(r) = report.get("reason") {
@@ -505,7 +544,20 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     if let Ok(Some(readings)) = result {
         out["readings"] = json!(readings);
     }
-    println!("{out}");
+    if opts.natural {
+        out["answer"] = json!(ask::answer(&report, &out));
+        if let Some(items) = report["replays"]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        {
+            out["replays"] = json!(items);
+        }
+    }
+    if opts.natural && !opts.json_output {
+        ask::print_answer(&out);
+    } else {
+        println!("{out}");
+    }
     Ok(match text(&report, "status") {
         "pass" => 0,
         "fail" => 1,
@@ -515,7 +567,16 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     })
 }
 async fn entry() -> Result<u8> {
-    let cli = match Cli::try_parse() {
+    let mut args = env::args_os().collect::<Vec<_>>();
+    if args.len() == 1
+        || (args.len() == 2
+            && args[1].to_str().is_some_and(|s| {
+                !s.starts_with('-') && (!s.is_ascii() || s.contains(char::is_whitespace))
+            }))
+    {
+        args.insert(1, "ask".into());
+    }
+    let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) if !e.use_stderr() => {
             e.print()?;
@@ -524,6 +585,26 @@ async fn entry() -> Result<u8> {
         Err(_) => bail!("invalid_command"),
     };
     match cli.command {
+        Action::Ask(args) => {
+            let structured = args.json || ask::enabled("MVA_JSON");
+            return match ask::start(args).await {
+                Ok(code) => Ok(code),
+                Err(e) => {
+                    let reason = reason(&e);
+                    let answer = ask::explain(&reason);
+                    if structured {
+                        println!(
+                            "{}",
+                            json!({"status":"error","reason":reason,"answer":answer})
+                        );
+                    } else {
+                        eprintln!("{answer} ({reason})");
+                    }
+                    Ok(3)
+                }
+            };
+        }
+        Action::Observe(args) => return observe::start(args).await,
         Action::Test(args) => return suite::start(args).await,
         Action::Validate { case } => {
             let s = Scenario::parse(read_json(&case)?)?;

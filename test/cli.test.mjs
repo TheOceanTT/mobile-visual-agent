@@ -38,7 +38,9 @@ async function fixture(t) {
       const { messages } = JSON.parse(body)
       state.prompts.push(messages)
       if (state.onModel) await state.onModel()
-      const content = messages.length === 1 ? 'tap' : JSON.stringify({ action: state.taps ? 'done' : 'tap', ref: 1 })
+      const content = state.reply ? JSON.stringify(await state.reply(messages)) : state.observe
+        ? JSON.stringify(state.observe(messages[1].content))
+        : messages.length === 1 ? 'tap' : JSON.stringify({ action: state.taps ? 'done' : 'tap', ref: 1 })
       return res.end(JSON.stringify({ choices: [{ message: { content } }] }))
     }
     const method = req.url.split('/').at(-1)
@@ -49,7 +51,8 @@ async function fixture(t) {
     }
     const root = { identifier: 'go', label: state.taps ? '已打开' : '打开', type: 'button', frame, children: [] }
     const data = {
-      'list-devices': { devices: [{ udid: device, kind: 'simulator', platform: 'ios' }] },
+      'list-devices': { devices: state.devices ?? [{ udid: device, kind: 'simulator', platform: 'ios', state: 'Booted' }] },
+      'foreground-app': { bundleId: app },
       'ui-tree': { schemaVersion: 1, foregroundApp: app, roots: state.roots ? state.roots().map(n => ({ type: 'button', frame, children: [], ...n })) : [root] },
       screenshot: { image: { __argentArtifact: true, id: 'screen', filename: 'screen.png', mimeType: 'image/png' } },
       'gesture-tap': { tapped: true }
@@ -60,7 +63,8 @@ async function fixture(t) {
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port
   const env = { ...process.env, ARGENT_TOOLS_URL: url, ARGENT_AUTH_TOKEN: '',
-    VISION_URL: url + '/vision', VISION_MODEL: 'test', VISION_TOKEN: '' }
+    MVA_JSON: '1', VISION_URL: url + '/vision', VISION_MODEL: 'test', VISION_TOKEN: '' }
+  for (const key of ['DEVICE', 'APP', 'MVA_STREAM_URL', 'MVA_ALLOW_SCREEN', 'MVA_ALLOW_UI', 'MVA_ALLOW_ACTIONS', 'MVA_EVIDENCE', 'MVA_VIDEO']) delete env[key]
   const files = new Set()
   t.after(async () => {
     server.close()
@@ -370,4 +374,407 @@ test('没有采样的视觉用例需要复核，选中断言独立判断', async
   const failed = await nonzero(f, 1, path, '--device', f.device, '--app', app)
   assert.equal(failed.summary.fail, 1)
   assert.equal(f.state.taps, 0)
+})
+
+function observeReply(content, finding) {
+  const { window } = JSON.parse(content[0].text)
+  return { finding, fromSeq: window.frames[0], toSeq: window.frames.at(-1) }
+}
+
+async function observeResult(f, exit, ...args) {
+  const result = await f.call('observe', '--task', '检查流式输出是否持续居底', '--seconds', '2', ...args)
+    .then(out => { assert.equal(exit, 0); return out }, err => {
+      assert.equal(err.code, exit, err.stderr || err.stdout)
+      return f.track(JSON.parse(err.stdout))
+    })
+  return result
+}
+
+test('observe 未授权、无视频源或区域无效时不连接设备或模型', async t => {
+  const f = await fixture(t)
+  assert.equal((await observeResult(f, 3, '--device', f.device, '--live')).reason, 'screen_permission_required')
+  assert.equal((await observeResult(f, 3, '--allow-screen')).reason, 'stream_required')
+  assert.equal((await observeResult(f, 3, '--region', '0,0,2,1', '--allow-screen')).reason, 'invalid_command')
+  assert.deepEqual(f.state.calls, [])
+  assert.deepEqual(f.state.prompts, [])
+})
+
+test('observe 等待模型时保留一帧闪烁，采集结束后提交尾窗且只上传选区', streaming, async t => {
+  const f = await fixture(t)
+  const { state } = f
+  let during = 0
+  let firstDone = false
+  let overlap = false
+  const url = await feed(t, 'mpjpeg', () => state.prompts.length ? Number(++during === 3) : 0)
+  state.onModel = async () => {
+    if (state.prompts.length === 1) {
+      await wait(1300)
+      firstDone = true
+    } else if (!firstDone) overlap = true
+  }
+  state.observe = content => {
+    return observeReply(content, state.prompts.length === 1 ? 'idle' : 'flicker')
+  }
+  const out = await observeResult(f, 1, '--allow-screen', '--stream-url', url,
+    '--region', '0.25,0,0.5,0.5', '--evidence')
+  const report = JSON.parse(await readFile(out.file))
+  assert.deepEqual(state.calls, [])
+  assert.equal(overlap, false)
+  assert.equal(out.summary.findings[0].finding, 'flicker')
+  assert.equal(report.released, true)
+  assert.equal(report.status, 'fail')
+  assert.equal(out.summary.requests, 2)
+  assert.equal(out.summary.anomalies, 1)
+  assert.equal(out.summary.changedFrames, 2)
+  assert.ok(report.samples.every((s, i) => s.seq === i + 1))
+  const content = state.prompts[1][1].content
+  const { task, previous, window } = JSON.parse(content[0].text)
+  assert.equal(task, '检查流式输出是否持续居底')
+  assert.equal(previous.finding, 'idle')
+  assert.equal(window.frames[0], report.windows[0].frames.at(-1))
+  assert.ok(window.frames.length <= 6)
+  const values = []
+  for (const [i, seq] of window.frames.entries()) {
+    const sample = JSON.parse(content[1 + i * 2].text)
+    assert.deepEqual(sample, report.samples[seq - 1])
+    const bytes = Buffer.from(content[2 + i * 2].image_url.url.split(',')[1], 'base64')
+    assert.deepEqual(bytes, await readFile(join(dirname(out.file), 'frame-' + seq + '.png')))
+    const image = PNG.sync.read(bytes)
+    assert.deepEqual([image.width, image.height], [32, 24])
+    values.push(image.data[0] > 200)
+  }
+  const flash = window.frames[values.indexOf(true)]
+  assert.equal(report.samples[flash].reverted, true)
+  assert.ok(report.samples.at(-1).seq - flash > report.stream.capacity)
+  assert.equal(values[0], false)
+  assert.equal(values.at(-1), false)
+  assert.ok(!JSON.stringify(report).includes(task))
+  const html = await readFile(out.html, 'utf8')
+  assert.ok(html.includes('id="frame-' + flash + '"'))
+  assert.ok(!html.includes('data:video/mp4;base64,'))
+  assert.ok(!html.includes(task))
+  t.diagnostic(JSON.stringify({ summary: out.summary, frames: window.frames, flash }))
+})
+
+test('observe 静止画面即使模型说正常也需复核，自动发现只探测设备', streaming, async t => {
+  const f = await fixture(t)
+  f.state.streamUrl = await feed(t, 'mpjpeg', () => 0)
+  f.state.observe = content => observeReply(content, 'normal')
+  const out = await observeResult(f, 2, '--allow-screen', '--live', '--device', f.device)
+  assert.equal(out.reason, 'no_observed_activity')
+  const html = await readFile(out.html, 'utf8')
+  assert.ok(!html.includes('base64,'))
+  assert.ok(html.includes('no_observed_activity'))
+  assert.equal(out.summary.requests, 1)
+  assert.deepEqual(f.state.calls, ['list-devices'])
+})
+
+test('observe 拒绝不属于本窗口的结论，断开视频并释放锁', streaming, async t => {
+  const f = await fixture(t)
+  const url = await feed(t, 'h264', () => 0)
+  f.state.observe = () => ({ finding: 'normal', fromSeq: 1, toSeq: 999 })
+  const out = await observeResult(f, 3, '--allow-screen', '--stream-url', url)
+  assert.equal(out.reason, 'invalid_observation_range')
+  assert.equal(JSON.parse(await readFile(out.file)).released, true)
+  assert.equal(f.state.prompts.length, 1)
+})
+
+test('observe 真实 H.264 变化提交跨窗口轨迹，正常结论不保存图片', streaming, async t => {
+  const f = await fixture(t)
+  let index = 0
+  const url = await feed(t, 'h264', () => Number(++index > 6))
+  f.state.observe = content => observeReply(content, 'normal')
+  const out = await observeResult(f, 0, '--stream-url', url, '--allow-screen')
+  assert.equal(out.status, 'pass')
+  const report = JSON.parse(await readFile(out.file))
+  assert.ok(report.windows.every(w => !w.evidence))
+  const first = JSON.parse(f.state.prompts[0][1].content[0].text)
+  assert.ok(first.trajectory.length <= 16)
+  assert.equal(first.trajectory.reduce((n, x) => n + x.changes, 0), 1)
+  assert.equal(out.summary.changedFrames, 1)
+  assert.equal(report.stream.source, 'h264')
+  await assert.rejects(readFile(join(dirname(out.file), 'frame-1.png')), { code: 'ENOENT' })
+})
+
+test('observe 采样空洞覆盖模型的正常判断', streaming, async t => {
+  const f = await fixture(t)
+  let index = 0
+  const url = await feed(t, 'mpjpeg', () => {
+    index++
+    if (index > 8 && index < 16) return undefined
+    return Number(index > 6)
+  })
+  f.state.observe = content => observeReply(content, 'normal')
+  const out = await observeResult(f, 2, '--stream-url', url, '--allow-screen')
+  assert.equal(out.reason, 'sampling_gap')
+  assert.ok(out.summary.maxGapMs > 250)
+})
+
+test('observe 在模型等待期间断流，不能补截图或输出成功', streaming, async t => {
+  const f = await fixture(t)
+  const url = await feed(t, 'mpjpeg', () => f.state.prompts.length ? null : 0)
+  f.state.onModel = async () => wait(700)
+  f.state.observe = content => observeReply(content, 'normal')
+  const out = await observeResult(f, 3, '--stream-url', url, '--allow-screen')
+  assert.equal(out.reason, 'stream_disconnected')
+  assert.equal(f.state.prompts.length, 1)
+  assert.deepEqual(f.state.calls, [])
+})
+
+test('observe 连续观察时上一轮异常不会被后续正常结果覆盖', streaming, async t => {
+  const f = await fixture(t)
+  let i = 0
+  const url = await feed(t, 'mpjpeg', () => Number(++i >= 6 && i < 26))
+  f.state.observe = content => observeReply(content, f.state.prompts.length === 1 ? 'jump' : 'normal')
+  const out = await f.call('observe', '--task', '检查跳动', '--seconds', '4', '--allow-screen',
+    '--stream-url', url).then(() => assert.fail('覆盖前轮异常'), err => f.track(JSON.parse(err.stdout)))
+  assert.equal(out.status, 'fail')
+  assert.equal(out.summary.anomalies, 1)
+  const report = JSON.parse(await readFile(out.file))
+  assert.ok(report.windows.length >= 2)
+  assert.equal(report.windows[0].result.finding, 'jump')
+  assert.equal(report.windows.at(-1).result.finding, 'normal')
+  assert.equal(report.windows[1].frames[0], report.windows[0].frames.at(-1))
+  assert.ok(report.windows[1].endMs < 3000)
+  assert.equal(out.summary.resumptions, 1)
+})
+
+test('observe 停止时取消等待中的模型请求并释放锁', streaming, async t => {
+  const f = await fixture(t)
+  const url = await feed(t, 'mpjpeg', () => 0)
+  let release
+  const blocked = new Promise(resolve => { release = resolve })
+  f.state.onModel = () => blocked
+  f.state.observe = content => observeReply(content, 'normal')
+  const proc = spawn(binary, ['observe', '--task', '检查滚动', '--allow-screen', '--stream-url', url],
+    { env: f.env, timeout: 10000 })
+  const exited = once(proc, 'close')
+  const output = []
+  proc.stdout.on('data', chunk => output.push(chunk))
+  try {
+    const [line] = await once(createInterface({ input: proc.stderr }), 'line')
+    const id = line.split(' ').at(-1)
+    f.track({ id })
+    for (let i = 0; i < 100 && !f.state.prompts.length; i++) await wait(30)
+    assert.equal(f.state.prompts.length, 1)
+    assert.equal((await f.call('stop', id)).stopRequested, true)
+    assert.equal((await exited)[0], 4)
+    const report = JSON.parse(await readFile(JSON.parse(Buffer.concat(output)).file))
+    assert.equal(report.status, 'stopped')
+    assert.equal(report.released, true)
+    assert.equal(f.state.prompts.length, 1)
+  } finally {
+    release()
+  }
+})
+
+const streamingGoal = '帮我看看 示例助手 流式输出是否流畅持续居底'
+const watchPlan = { kind: 'observe', seconds: 2, platform: null }
+const located = { state: 'ready', region: { x: 0, y: 0.25, width: 1, height: 0.5 } }
+
+async function askExit(f, code, ...args) {
+  return f.call(...args).then(() => assert.fail('意外成功'), err => {
+    assert.equal(err.code, code, err.stderr || err.stdout)
+    return f.track(JSON.parse(err.stdout))
+  })
+}
+
+test('一句话自动发现设备并定位消息区，定位耗时超过缓冲仍按实际帧号报告', streaming, async t => {
+  const f = await fixture(t)
+  const { state } = f
+  f.env.MVA_ALLOW_SCREEN = '1'
+  f.env.MVA_EVIDENCE = '1'
+  state.devices = [
+    { platform: 'ios', kind: 'simulator', state: 'Shutdown', udid: randomUUID() },
+    { platform: 'android', kind: 'emulator', state: 'device', serial: 'other', claim: 'another session' },
+    { platform: 'ios', kind: 'simulator', state: 'Booted', udid: f.device }
+  ]
+  let sinceReady = 0
+  state.streamUrl = await feed(t, 'mpjpeg', () => state.ready ? Number(++sinceReady === 5) : 0)
+  state.reply = async messages => {
+    if (state.prompts.length === 1) return watchPlan
+    if (state.prompts.length === 2) {
+      await wait(650)
+      state.ready = true
+      return located
+    }
+    return observeReply(messages[1].content, state.prompts.length === 3 ? 'detached' : 'idle')
+  }
+  const out = await askExit(f, 1, streamingGoal)
+  assert.match(out.answer, /脱离底部/)
+  assert.deepEqual(state.calls, ['list-devices', 'list-devices'])
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.durationMs, 2000)
+  assert.equal(report.samples[0].ms, 0)
+  assert.ok(report.samples[0].seq > report.stream.capacity)
+  assert.equal(report.summary.findings[0].fromMs, 0)
+  assert.deepEqual(report.region, located.region)
+  assert.deepEqual(state.prompts[0][1].content, [{ type: 'text', text: streamingGoal }])
+  for (const [i, msg] of state.prompts.slice(1).entries()) {
+    const pngs = msg[1].content.filter(c => c.type === 'image_url')
+    assert.ok(pngs.length > 0)
+    for (const img of pngs) {
+      const decoded = PNG.sync.read(Buffer.from(img.image_url.url.split(',')[1], 'base64'))
+      assert.equal(decoded.height, i === 0 ? 48 : 24)
+    }
+  }
+  assert.ok(!JSON.stringify(report).includes(streamingGoal))
+  assert.ok(report.windows[0].evidence.length >= 2)
+})
+
+test('一句话没有权限、非法计划和设备歧义时均不采集或操作', async t => {
+  const f = await fixture(t)
+  let plan = watchPlan
+  f.state.reply = () => plan
+  assert.equal((await askExit(f, 3, streamingGoal)).reason, 'screen_permission_required')
+  plan = { kind: 'task' }
+  assert.equal((await askExit(f, 3, '打开详情')).reason, 'action_permission_required')
+  plan = { ...watchPlan, seconds: 0 }
+  f.env.MVA_ALLOW_SCREEN = '1'
+  assert.equal((await askExit(f, 3, streamingGoal)).reason, 'invalid_observation_duration')
+  plan = { ...watchPlan, allowActions: true }
+  assert.equal((await askExit(f, 3, streamingGoal)).reason, 'invalid_model_reply')
+  assert.deepEqual(f.state.calls, [])
+  plan = watchPlan
+  f.state.devices = [1, 2].map(n => ({ platform: 'android', state: 'device', serial: String(n) }))
+  assert.equal((await askExit(f, 3, streamingGoal)).reason, 'ambiguous_device')
+  assert.deepEqual(f.state.calls, ['list-devices'])
+  assert.ok(f.state.prompts.every(m => m[1].content.length === 1))
+})
+
+test('一句话导航沿用前台绑定和原有动作复核', async t => {
+  const f = await fixture(t)
+  f.state.reply = () => f.state.prompts.length === 1 ? { kind: 'task', platform: 'ios' }
+    : { action: f.state.taps ? 'done' : 'tap', ref: 1 }
+  const out = await f.call('ask', '打开详情', '--allow-ui', '--allow-actions')
+  assert.equal(out.status, 'pass')
+  assert.match(out.answer, /已完成/)
+  assert.ok(f.state.calls.includes('foreground-app'))
+  assert.equal(f.state.taps, 1)
+  assert.ok(f.state.prompts.every(msg => msg[1].content.length === 1))
+})
+
+test('一句话先导航再重新定位，未确认目标不进入观察', streaming, async t => {
+  const f = await fixture(t)
+  const { state } = f
+  state.streamUrl = await feed(t, 'mpjpeg', () => Number(state.taps > 0))
+  const replies = [watchPlan, { state: 'navigate', target: '示例助手' },
+    { action: 'tap', ref: 1 }, { action: 'done', ref: 1 }, { state: 'unknown' }]
+  state.reply = () => replies.shift()
+  const out = await askExit(f, 3, 'ask', streamingGoal, '--allow-actions', '--allow-screen', '--allow-ui')
+  assert.equal(out.reason, 'observation_target_not_found')
+  assert.equal(state.taps, 1)
+  assert.equal(replies.length, 0)
+  assert.equal(JSON.parse(await readFile(out.file)).released, true)
+})
+
+test('一句话观察过程中追问回看，回放有独立的时间范围和判断', streaming, async t => {
+  const f = await fixture(t)
+  f.env.MVA_ALLOW_SCREEN = '1'
+  let i = 0
+  f.env.MVA_STREAM_URL = await feed(t, 'mpjpeg', () => Number(++i === 9))
+  const question = '刚才好像跳了一下，帮我回看一下'
+  f.state.reply = async messages => {
+    if (f.state.prompts.length === 1) return watchPlan
+    if (f.state.prompts.length === 2) return located
+    const content = messages[1].content
+    const context = JSON.parse(content[0].text)
+    if (context.followup) return observeReply(content, 'jump')
+    if (f.state.prompts.length === 3) {
+      child.stdin.write(question + '\n')
+      await wait(450)
+    }
+    return observeReply(content, 'normal')
+  }
+  const child = spawn(binary, [], { env: f.env, timeout: 10000 })
+  const exited = once(child, 'close')
+  const stdout = []
+  child.stdout.on('data', b => stdout.push(b))
+  child.stdin.write(streamingGoal + '\n')
+  const [code] = await exited
+  const out = f.track(JSON.parse(Buffer.concat(stdout)))
+  assert.equal(code, 2, JSON.stringify(out))
+  assert.equal(out.reason, 'replay_anomaly')
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.replays.length, 1)
+  assert.match(report.replays[0].answer, /异常跳动/)
+  assert.ok(report.replays[0].frames.includes(9))
+  assert.ok(report.replays[0].endMs < report.samples.at(-1).ms)
+  assert.ok(!JSON.stringify(report).includes(question))
+  assert.equal(report.windows[0].result.finding, 'normal')
+  assert.deepEqual(f.state.calls, [])
+})
+
+test('一句话默认只输出中文结论与报告路径，读数不写入报告', async t => {
+  const f = await fixture(t)
+  delete f.env.MVA_JSON
+  f.env.MVA_ALLOW_UI = '1'
+  f.env.MVA_ALLOW_ACTIONS = '1'
+  f.state.roots = () => [{ label: '系统版本', value: '26.5' }]
+  f.state.reply = () => f.state.prompts.length === 1 ? { kind: 'task' }
+    : { action: f.state.prompts.length === 2 ? 'read' : 'done', ref: 1 }
+  const { stdout } = await run(binary, ['帮我读一下系统版本'], { env: f.env, timeout: 12000 })
+  assert.match(stdout, /系统版本为26.5/)
+  assert.ok(!stdout.includes('{'))
+  const file = stdout.trim().split('报告  ').at(-1)
+  assert.equal(file.endsWith('report.html'), true)
+  const html = await readFile(file, 'utf8')
+  const report = f.track(JSON.parse(await readFile(join(dirname(file), 'report.json'))))
+  assert.ok(!html.includes('26.5') && !html.includes('帮我读一下系统版本'))
+  assert.ok(!JSON.stringify(report).includes('26.5'))
+  assert.equal(f.state.taps, 0)
+})
+
+test('一句话先导航到目标再持续观察，观察期间不再派发点击', streaming, async t => {
+  const f = await fixture(t)
+  const { state } = f
+  let observed = 0
+  state.streamUrl = await feed(t, 'mpjpeg', () => state.ready ? Number(++observed <= 8) : Number(state.taps > 0))
+  const replies = [watchPlan, { state: 'navigate', target: '示例助手' },
+    { action: 'tap', ref: 1 }, { action: 'done', ref: 1 }, located]
+  state.reply = messages => {
+    if (!replies.length) return observeReply(messages[1].content, 'normal')
+    const response = replies.shift()
+    if (response === located) state.ready = true
+    return response
+  }
+  const out = await f.call('ask', streamingGoal, '--allow-actions', '--allow-screen', '--allow-ui')
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.status, 'pass')
+  assert.equal(state.taps, 1)
+  assert.deepEqual(report.steps.map(step => step.action), ['tap', 'done'])
+  assert.deepEqual(report.region, located.region)
+  assert.equal(report.summary.changedFrames, 1)
+  assert.equal(report.samples[0].seq, report.windows[0].frames[0])
+  assert.ok(report.samples[0].seq > 1)
+  assert.ok(!state.calls.includes('screenshot'))
+})
+
+test('观察报告内嵌无声选区录像，按真实时间回放，保留独立 JSON', streaming, async t => {
+  const f = await fixture(t)
+  let i = 0
+  const url = await feed(t, 'mpjpeg', () => Number(++i > 10))
+  f.state.observe = content => observeReply(content, 'normal')
+  const out = await observeResult(f, 0, '--stream-url', url, '--allow-screen',
+    '--region', '0,0.25,0.5,0.5', '--video')
+  const report = JSON.parse(await readFile(out.file))
+  const html = await readFile(out.html, 'utf8')
+  assert.equal(report.video, 'observation.mp4')
+  assert.ok(!html.includes('data:image/png;base64,'))
+  const b64 = html.match(/data:video\/mp4;base64,([^<]+)/)[1]
+  const path = join(dirname(out.file), report.video)
+  assert.deepEqual(Buffer.from(b64, 'base64'), await readFile(path))
+  const { stdout } = await run('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', path])
+  const { streams } = JSON.parse(stdout)
+  assert.equal(streams.length, 1)
+  const [video] = streams
+  assert.deepEqual([video.width, video.height, video.codec_name], [32, 24, 'h264'])
+  assert.equal(Number(video.duration), 2)
+  const { stdout: pixels } = await run('ffmpeg', ['-loglevel', 'error', '-i', path, '-vf', 'scale=1:1',
+    '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], { encoding: 'buffer' })
+  const transition = report.samples.find(s => s.changedPpm > 0)
+  assert.ok(Math.abs(pixels.findIndex(v => v > 128) * 1000 / 30 - transition.ms) <= 34)
+  const data = JSON.parse(html.match(/<script id="data"[^>]*>([^<]*)<\/script>/)[1])
+  assert.deepEqual(data.samples, report.samples)
+  assert.equal(data.status, 'pass')
 })

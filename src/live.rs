@@ -25,7 +25,7 @@ pub struct Frame {
     pub received: i64,
     pub seq: u64,
     pub key: bool,
-    instant: Instant,
+    pub instant: Instant,
 }
 #[derive(Default)]
 struct Buffer {

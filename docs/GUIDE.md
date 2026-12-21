@@ -2,7 +2,7 @@
 
 [Project home](../README.md) · [简体中文](GUIDE.zh-CN.md)
 
-[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Live video](#live-video) · [Run a suite](#test-suites) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
+[Quick start](#quick-start) · [Let AI choose the steps](#natural-language-tasks) · [Live video](#live-video) · [Continuous observation](#continuous-observation) · [Run a suite](#test-suites) · [Run a regression test](#e2e-tests) · [Troubleshooting](#troubleshooting) · [Device support](#device-support)
 
 ## Quick start
 
@@ -85,6 +85,24 @@ The simulator should return to the Settings home screen. The last terminal line 
 - `--expect 通用` independently checks that General is visible at the end. A successful read can still fail this check if navigation ends on the wrong page.
 - `file` points to the report. Open it to inspect the steps or pass the returned `id` to `"$MVA" status "run-id"`.
 
+## One-sentence tasks
+
+Build the binary and install dependencies as above. Install FFmpeg and choose a Chat Completions endpoint that accepts multiple images. Replace the example URL and model name, and provide `VISION_TOKEN` through the environment if needed.
+
+```sh
+export VISION_URL='https://example.com/v1/chat/completions'
+export VISION_MODEL='your-vision-model'
+export MVA_ALLOW_SCREEN=1
+"$MVA" "Check whether the reply streams smoothly and stays at the bottom"
+```
+
+Alternatively, run `"$MVA"` and type your goal. The model receives the goal first and selects a one-off task or continuous observation, platform and duration. You can specify 2 to 300 seconds in your sentence. Trigger the reply manually after the start message. While watching, type “Did it just jump?” in the same terminal. Follow-ups inspect up to 6 images sampled from the last 5 seconds. They cannot control the phone. A discrepancy between a clean main run and an anomalous replay prompts review.
+
+- **Device**  The runner selects one available iOS simulator or Android device. If several match, specify the platform in the goal or set `DEVICE`. The default source is a local Argent preview. Alternatively set `MVA_STREAM_URL` alone for read-only streaming without device or app selection.
+- **Images**  `MVA_ALLOW_SCREEN=1` permits sending the full screen to locate the target, followed by crops during observation. The region stays fixed. Switching apps can expose other content. Use [manual regions](#continuous-observation) to restrict the first upload. Set `MVA_EVIDENCE=1` to save selected images and inspect them in the report. Images are not saved by default.
+- **Actions**  Taps are disabled by default. Set both `MVA_ALLOW_UI=1` and `MVA_ALLOW_ACTIONS=1` to share filtered controls and allow in-app navigation. Try “Open details and read the status”. When observation needs navigation, the runner checks the destination again. It does not search for or launch other apps. Set `APP` to verify the foreground package. Use non-sensitive test data.
+- **Output**  By default the CLI prints a Chinese answer and the HTML report path. Scripts can use `"$MVA" ask --json "your goal"`. Use `ask --allow-screen`, `--allow-ui`, `--allow-actions` and `--evidence` for one-off permissions. Environment grants remain in effect until unset.
+
 ## Natural-language tasks
 
 The first example specifies each step. To give a goal and let AI find the route, choose a host assistant or a model endpoint.
@@ -111,6 +129,36 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 `--allow-ui` shares the task, candidate controls, selection state and action history with the host or model. Full screenshots require `--allow-screen` in model mode and an image-capable model. Use authorized test data and a trusted service.
 
 While the AI decides, the runner samples tappable regions. It refuses an outdated tap if the target changed, even if it later looked the same. Tasks allow 16 turns, 45 seconds per decision and 120 seconds overall. The [task guide](../TASKS.md) covers the host protocol and local grammar in Chinese.
+
+## Continuous observation
+
+Open the target screen, install FFmpeg and configure `VISION_URL`, `VISION_MODEL` and any required `VISION_TOKEN` as described under [Natural-language tasks](#natural-language-tasks). Use a Chat Completions endpoint that accepts multiple PNGs per request. The observer does not launch apps, read the UI tree or touch the device. When the terminal prints `Observing`, trigger a long reply on your phone.
+
+```sh
+"$MVA" observe --device "$DEVICE" --live --seconds 30 --allow-screen \
+  --task 'Check whether the reply streams continuously, stays at the bottom and avoids sudden backward jumps'
+```
+
+- For an existing local feed, replace `--device "$DEVICE" --live` with `--stream-url http://127.0.0.1:9100/` or a loopback TCP address serving raw H.264. This path only needs the Rust binary and FFmpeg. It cannot verify the device or app behind that feed.
+- `--allow-screen` permits sending the task, motion data and selected frames to the configured endpoint. This includes the entire screen by default, even if you switch apps. Add `--region 0,0.12,1,0.72` to limit analysis and uploads to normalized left, top, width and height. Adjust it to the message list, excluding the header and composer. Only `--evidence` saves the selected PNGs beside the report.
+- Observe for 2 to 300 seconds, default 30. The first request starts after about 1 second. Changing screens normally trigger a request every 2 seconds, or as early as 1 second for motion events. Each request contains up to 6 frames and 16 motion summaries. While one request runs, local analysis continues and merges changes into the next window. After capture ends, the current and final requests may still need to finish. Each request has a 45-second timeout.
+- The CLI lists time ranges and model findings such as `stall`, `detached`, `jump` and `flicker` in `summary.findings`. Each window reports its strongest finding. In the JSON at `file`, match frame numbers in `windows[].result` to `samples` and any saved images.
+- `dy` estimates vertical displacement, positive downward. `bottomGapPx` measures the distance from the lowest detectable edge to the bottom of the selected region. Both use decoded pixels and can be null. `resumedAfterMs` records a return to visible change after at least 500 ms. These signals cannot establish the actual scroll offset or distinguish rendering stalls from network delays.
+- No confirmed activity, gaps over 250 ms, incomplete event coverage or an uncertain model judgment produce `review`. A reported anomaly takes priority and produces `fail`. A disconnected stream, invalid reply or reference to an unsent frame produces `error`. Sampling and frame selection can still miss brief changes.
+
+## Observation report
+
+Open `report.html` in a browser. Select a finding, graph or timeline position to seek, or enlarge the nearest keyframe. The HTML works offline by itself. In `ask --json` and `observe` output, `html` points to this file and `file` points to the JSON report.
+
+By default the report contains measurements and decisions only. With a configured model you can include media for one run.
+
+```sh
+"$MVA" ask --allow-screen --evidence --video "Watch for 20 seconds and check if the reply stays at the bottom"
+```
+
+- `--evidence` or `MVA_EVIDENCE=1` saves selected PNGs. `--video` or `MVA_VIDEO=1` saves a silent MP4. The environment variables apply to one-sentence tasks only. Pass the flags explicitly for `observe`.
+- Recording requires FFmpeg with libx264. Only the observation region after localization is recorded. Manual `observe` defaults to the full screen. Playback uses 30 fps sampled by decoder arrival time. Check the original measurements and keyframes for very brief changes.
+- The HTML embeds copies of the media saved in the run directory. Longer recordings increase file size. Check for sensitive content before sharing. Deleting the sidecar files leaves the embedded copies intact.
 
 ## Test suites
 
@@ -197,7 +245,7 @@ Each device run writes `.runs/<id>/report.json`. Use the exit code in CI.
 | 3 | `error` | Execution failed. Check the reason and device state. |
 | 4 | `stopped` | A stop was requested. |
 
-Keep secrets in environment variables. UI labels, readings, crops and screenshots can contain private data. Task reports omit raw task text, readings and full screens. For fixed tests, `--evidence` saves sampled crops. Device tools and model services have their own retention policies.
+Keep secrets in environment variables. UI labels, readings, crops and screenshots can contain private data. Structured fields omit the task and read values. Authorized media can still include sensitive content. For fixed tests, `--evidence` saves sampled crops. Device tools and model services have their own retention policies.
 
 ## Troubleshooting
 

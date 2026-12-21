@@ -51,11 +51,26 @@ export function argent(device, client = createArgentClient()) {
     if (result.failure || result.data == null) throw Error('argent_' + name + '_failed')
     return result.data
   }
+  async function devices(signal) {
+    const { data, failure } = await client.callTool('list-devices', {}, { signal })
+    if (failure || !Array.isArray(data?.devices)) throw Error('device_list_failed')
+    return data.devices
+  }
   return {
+    async discover(platform, signal) {
+      const ready = (await devices(signal)).filter(d =>
+        (!platform || d.platform === platform) && d.claim !== 'another session' &&
+        ((d.platform === 'ios' && d.kind === 'simulator' && d.state === 'Booted') ||
+          (d.platform === 'android' && d.state === 'device')))
+      if (!ready.length) throw Error('device_unavailable')
+      if (ready.length > 1) throw Error('ambiguous_device')
+      return ready[0].udid ?? ready[0].serial ?? ready[0].id
+    },
+    foreground(signal) {
+      return tool('foreground-app', signal)
+    },
     async probe(signal) {
-      const { data, failure } = await client.callTool('list-devices', {}, { signal })
-      if (failure) throw Error('device_list_failed')
-      const matches = data.devices.filter(d => [d.udid, d.serial, d.id].includes(device))
+      const matches = (await devices(signal)).filter(d => [d.udid, d.serial, d.id].includes(device))
       if (matches.length !== 1) throw Error('device_unavailable')
       const { platform, kind, state } = matches[0]
       return { platform, kind, state, automation: platform === 'android' || (platform === 'ios' && kind === 'simulator') }

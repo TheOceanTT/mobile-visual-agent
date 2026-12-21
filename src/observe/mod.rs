@@ -1,0 +1,279 @@
+mod history;
+mod inference;
+mod recording;
+mod temporal;
+
+use crate::{Options, driver::Driver, live::Live, planner::VisionModel, save, visual::Rect};
+use anyhow::{Context, Result, ensure};
+use inference::Scheduler;
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use temporal::{MAX_GAP_MS, Tracker, Window};
+use tokio::time::{sleep_until, timeout};
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Describe the visible behavior to check
+    #[arg(long)]
+    task: String,
+    /// Discover the preview for --device using local Argent
+    #[arg(long, requires = "device", conflicts_with = "stream_url")]
+    live: bool,
+    #[arg(long, requires = "live")]
+    device: Option<String>,
+    /// Read loopback MJPEG or H.264 directly, without a device driver
+    #[arg(long)]
+    stream_url: Option<String>,
+    /// Permit sending the task and selected frames to VISION_URL
+    #[arg(long)]
+    allow_screen: bool,
+    /// Also save the selected PNGs in the run directory
+    #[arg(long)]
+    evidence: bool,
+    /// Save a silent recording of the observation region
+    #[arg(long)]
+    video: bool,
+    #[arg(long, default_value_t=30, value_parser=clap::value_parser!(u64).range(2..=300))]
+    seconds: u64,
+    /// Normalized x,y,width,height. Limits both analysis and uploads
+    #[arg(long, default_value="0,0,1,1", value_parser=parse_region)]
+    region: Rect,
+}
+
+fn parse_region(s: &str) -> Result<Rect> {
+    let values = s
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<f64>, _>>()?;
+    let [x, y, width, height] = values[..] else {
+        anyhow::bail!("invalid_region")
+    };
+    let region = Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    ensure!(region.valid(), "invalid_region");
+    Ok(region)
+}
+
+pub struct Settings {
+    model: VisionModel,
+    task: String,
+    region: Option<Rect>,
+    seconds: u64,
+}
+
+pub async fn start(args: Args) -> Result<u8> {
+    ensure!(args.allow_screen, "screen_permission_required");
+    ensure!(!args.task.trim().is_empty(), "task_required");
+    let device = if let Some(url) = &args.stream_url {
+        crate::live::format(url)?;
+        format!("stream:{url}")
+    } else {
+        args.device.context("stream_required")?
+    };
+    let settings = Settings {
+        model: VisionModel::configured()?,
+        task: args.task,
+        region: Some(args.region),
+        seconds: args.seconds,
+    };
+    crate::run(
+        Options {
+            mode: "observe".into(),
+            device,
+            stream_url: args.stream_url,
+            evidence: args.evidence,
+            video: args.video,
+            observation: Some(settings),
+            ..Default::default()
+        },
+        false,
+    )
+    .await
+}
+
+impl Settings {
+    pub fn automatic(model: VisionModel, task: &str, seconds: u64) -> Self {
+        Self {
+            model,
+            task: task.into(),
+            seconds,
+            region: None,
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        opts: &Options,
+        dir: &Path,
+        id: &str,
+        report: &mut Value,
+    ) -> Result<()> {
+        let (url, mut driver) = match &opts.stream_url {
+            Some(url) => (url.clone(), None),
+            None => {
+                let driver = Driver::launch(&opts.device, None, dir, id)?;
+                let url = timeout(Duration::from_secs(30), async {
+                    report["capabilities"] = driver.call("probe", Value::Null).await?;
+                    if opts.natural && opts.app.is_some() {
+                        crate::ask::foreground(&driver, opts.app.as_deref()).await?;
+                    }
+                    driver.call("streamUrl", Value::Null).await
+                })
+                .await
+                .context("stream_discovery_timeout")??;
+                (
+                    url.as_str().context("invalid_stream_url")?.to_owned(),
+                    Some(driver),
+                )
+            }
+        };
+        let live = Live::start(&url).await?;
+        let (mut live, region) = match self.region {
+            Some(region) => (live, region),
+            None => {
+                crate::ask::prepare(&self.model, &self.task, live, driver.as_mut(), opts, report)
+                    .await?
+            }
+        };
+        if let Some(mut d) = driver {
+            d.close().await?;
+        }
+        let first = if opts.natural {
+            live.next(None).await?
+        } else {
+            live.after(0).await?
+        };
+        let deadline = first.instant + Duration::from_secs(self.seconds);
+        let mut tracker = Tracker::new(first, region)?;
+        let recording = opts
+            .video
+            .then(|| {
+                recording::Recording::start(dir, region, tracker.last.clone(), self.seconds * 1000)
+            })
+            .transpose()?;
+        let mut window = Window::new(tracker.last.clone());
+        let mut samples = vec![tracker.last.sample.clone()];
+        let mut scheduler = Scheduler::new(
+            self.model.clone(),
+            self.task.clone(),
+            region,
+            opts.evidence.then(|| dir.to_owned()),
+        );
+        report["windows"] = json!([]);
+        report["region"] = json!(region);
+        report["durationMs"] = json!(self.seconds * 1000);
+        save(dir, report)?;
+        if opts.natural {
+            eprintln!("已开始观察，共 {} 秒。现在可以触发待测行为。", self.seconds);
+        } else {
+            eprintln!("Observing {}s  {id}", self.seconds);
+        }
+        let mut history = opts.natural.then(|| history::History::start(&tracker.last));
+        let mut replay = None;
+        if opts.natural {
+            report["replays"] = json!([]);
+        }
+        let capture = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = sleep_until(deadline.into()) => break,
+                    result = scheduler.receive(&samples,report), if scheduler.busy() => {
+                        result?;
+                        save(dir,report)?;
+                    },
+                    next = live.after(tracker.last.sample.seq) => {
+                        let frame = next?;
+                        if frame.instant > deadline { break; }
+                        let prev = tracker.push(frame)?;
+                        if let Some(video)=&recording {video.push(&tracker.last)?;}
+                        if let Some(h)=&mut history{
+                            h.record(&prev,&tracker.last);
+                            if replay.is_none(){replay=h.question(&tracker.last);}
+                        }
+                        window.add(prev,&tracker.last);
+                        samples.push(tracker.last.sample.clone());
+                    }
+                }
+                // 首次请求建立视觉基线。后续静止时不重复询问，推理积压时合并窗口。
+                let baseline = scheduler.requests == 0 && tracker.last.sample.ms >= 1000;
+                if !scheduler.busy()
+                    && let Some(query) = replay.take()
+                {
+                    scheduler.replay(query, &samples, report);
+                    save(dir, report)?;
+                } else if !scheduler.busy() && (baseline || window.ready(&tracker.last)) {
+                    let batch = std::mem::replace(&mut window, Window::new(tracker.last.clone()));
+                    scheduler.submit(batch, &tracker.last, &samples, report);
+                    save(dir, report)?;
+                }
+            }
+            live.health()
+        }
+        .await;
+        report["stream"] = live.describe();
+        drop(live);
+        let max_gap = samples
+            .iter()
+            .map(|s| s.gap_ms)
+            .max()
+            .unwrap_or(0)
+            .max(self.seconds * 1000 - tracker.last.sample.ms);
+        let changes = samples.iter().filter(|s| s.changed()).count();
+        report["summary"] = json!({"frames":samples.len(),"changedFrames":changes,
+            "maxGapMs":max_gap,"reversals":samples.iter().filter(|s|s.reversed).count(),
+            "resumptions":samples.iter().filter(|s|s.resumed_after_ms.is_some()).count()});
+        report["samples"] = json!(samples);
+        capture?;
+        if let Some(video) = recording {
+            video.finish().await?;
+            report["video"] = json!("observation.mp4");
+        }
+        save(dir, report)?;
+        if scheduler.busy() {
+            scheduler.receive(&samples, report).await?;
+        }
+        if let Some(query) = replay {
+            scheduler.replay(query, &samples, report);
+            scheduler.receive(&samples, report).await?;
+        }
+        let quiet_tail = changes > 0 && tracker.last.sample.ms - window.first.sample.ms >= 500;
+        if window.changes > 0 || quiet_tail || scheduler.requests == 0 {
+            ensure!(
+                tracker.last.sample.seq > window.first.sample.seq,
+                "stream_stalled"
+            );
+            scheduler.submit(window, &tracker.last, &samples, report);
+            scheduler.receive(&samples, report).await?;
+        }
+        let summary = &mut report["summary"];
+        summary["requests"] = json!(scheduler.requests);
+        summary["anomalies"] = json!(scheduler.failures.len());
+        summary["findings"] = json!(scheduler.failures);
+        summary["uncoveredEvents"] = json!(scheduler.uncovered);
+        let (status, reason) = if !scheduler.failures.is_empty() {
+            ("fail", Some("visual_anomaly"))
+        } else if scheduler.replay_anomaly {
+            ("review", Some("replay_anomaly"))
+        } else if max_gap > MAX_GAP_MS {
+            ("review", Some("sampling_gap"))
+        } else if scheduler.uncovered > 0 {
+            ("review", Some("incomplete_evidence"))
+        } else if changes == 0 || scheduler.normal == 0 && scheduler.uncertain == 0 {
+            ("review", Some("no_observed_activity"))
+        } else if scheduler.uncertain > 0 {
+            ("review", Some("visual_unconfirmed"))
+        } else {
+            ("pass", None)
+        };
+        report["status"] = json!(status);
+        if let Some(reason) = reason {
+            report["reason"] = json!(reason);
+        }
+        Ok(())
+    }
+}
