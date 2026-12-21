@@ -1,164 +1,143 @@
-![Mobile Visual Agent](docs/images/cover.svg)
+# Mobile Visual Agent
 
-<p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
+[English](README.md) · **简体中文**
 
-用一句话操作手机，或把界面操作写成可重复执行的端到端测试（E2E）。Rust 运行器在电脑上通过 [Argent](https://github.com/software-mansion/argent) 读取控件、点击和连续截图。被测应用无需改代码，本地中文指令和固定用例也无需模型密钥。
+在电脑上输入一句话，让测试手机点击控件、读取文字、返回上一页。想反复检查同一个流程，也可以运行固定用例，捕捉「最后看起来正常，中间却闪回了一下」的问题。无需修改被测应用。
 
-**标签切换后闪回了一下，测试能发现吗？** 在[「文件」用例](examples/files.ios.json)中，运行器点击「浏览」，检查它是否选中，同时观察标签区域两秒。只要采到的画面显示标签又回到了原来的样子，即使最终页面正确，测试也会失败。
+**第一次试，先让模拟器读出 iOS 版本。** 下面是操作示意图。绿色框标出目标，橙色圆点表示点击。读完版本号，运行器会返回两次。
 
-[快速开始](#快速开始) · [自然语言任务](#自然语言任务) · [端到端测试](#端到端测试) · [视觉检查](#视觉检查) · [报告与持续集成](#报告与持续集成)
+![从设置点击通用，进入关于本机，读到 iOS 26.5，返回两次后任务通过](docs/images/settings-walkthrough.svg)
 
-<details>
-<summary>Rust 和 Node.js 各自负责什么？</summary>
-
-Rust 负责[命令行和设备锁](src/main.rs)、[自然语言任务](src/task.rs)、[模型与宿主决策](src/planner.rs)、[固定用例](src/scenario.rs)、[视觉分析](src/visual.rs)和[多设备调度](src/matrix.rs)。采样帧在本机解码和比对，模型无需逐帧处理视频。
-
-连接设备时，Rust 通过标准输入输出调用 [Node.js 适配器](src/bridge.mjs)，由它对接 [Argent SDK 和 T3 Device 面板](src/drivers.mjs)。控件树和 PNG 数据在本机进程间传递。设备操作仍需 Node.js。Rust 命令行的帮助、用例校验和 Rust 单元测试无需安装 npm 依赖。
-
-</details>
+[跟着做一次](#快速开始) · [让 AI 自己找路](#自然语言任务) · [跑回归测试](#端到端测试) · [排查问题](#常见问题) · [支持哪些设备](#设备支持)
 
 ## 快速开始
 
-先安装 rustup。仓库通过 [rust-toolchain.toml](rust-toolchain.toml) 指定 Rust 1.94.1。以下命令只编译运行器并校验用例，无需连接设备或编译被测应用。
+**在 Codex 里用。** 如果你已经在本机打开这个项目，助手能运行终端命令并操作测试设备，可以直接发下面这段话。它会用本地中文指令执行，不需要另外配置模型密钥。
+
+> 请用这个仓库的 Mobile Visual Agent，在已启动的简体中文 iOS 模拟器上读取系统版本。先检查 Release 程序和 Node.js 依赖是否就绪。打开「设置」首页，用本项目的 CLI 执行「打开通用，进入关于本机，读取 iOS 版本，返回两次」，最后确认「通用」可见。若使用 T3 Device 面板，请用本次会话绑定的命令。告诉我读到的版本和执行结果，不改任何设置。
+
+**在终端里用。** 下面从零开始，所有命令都在电脑上的同一个终端里执行。准备好 Git、[rustup](https://rustup.rs/) 和 [Node.js](https://nodejs.org/) 24.x（24.15 及以上，含 npm）。操作 iOS 模拟器还需要装有 Xcode 和 iOS 模拟器运行时的 Mac。
+
+### 1. 安装并检查
+
+已有仓库就进入项目根目录，从第三行开始。首次构建使用仓库指定的 Rust 1.94.1。
 
 ```sh
 git clone https://github.com/TheOceanTT/mobile-visual-agent.git
 cd mobile-visual-agent
 cargo build --release --locked
-cargo test --locked
-./target/release/mobile-visual-agent validate --case examples/settings.ios.json
-./target/release/mobile-visual-agent validate --case examples/files.ios.json
-```
-
-两个示例应分别输出 `{"steps":3,"valid":true}`。`validate` 只检查文件格式，选择器是否匹配需要在设备上验证。
-
-执行设备命令或集成测试前，安装 Node.js 24.x（24.15 及以上）和 npm，然后在仓库根目录安装依赖并运行测试。
-
-```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm test
+MVA=./target/release/mobile-visual-agent
+"$MVA" validate --case examples/settings.ios.json
 ```
 
-原来的 `node cli.mjs`、`node matrix.mjs` 和 [Node.js 库](index.mjs) 都调用同一个 Rust Release 程序。更新 Rust 源码后，请重新执行 `cargo build --release --locked`。设备适配器和报告目录以构建时的项目目录为准，请保留源码目录。仅复制可执行文件无法操作设备。
+看到 `{"steps":3,"valid":true}` 表示程序能读取这份三步用例。此时还没有操作手机。
 
-### 第一次连接设备
+**手边没有设备？** 运行 `node --test test/cli.test.mjs`。它在本机模拟设备服务和模型回复，调用真实的 Rust 命令行，检查点击、截图、报告和停止操作。看到 `pass 4`、`fail 0` 就跑通了。测试画面来自程序生成，无需 API 密钥。
 
-准备一台已授权的测试设备，提前安装被测应用并按需登录。参照 [Argent 安装指南](https://docs.swmansion.com/argent/docs/fundamentals/installation/) 配置设备环境。以 iOS 模拟器为例，先启动模拟器，打开「设置」首页，确认「通用」可见，再把下面的占位符替换成模拟器的 UDID。
+### 2. 选一台设备
+
+在 Mac 上打开 Simulator，启动一台简体中文 iPhone 模拟器。打开「设置」首页，确认看得到「通用」。接下来按所用环境 **二选一**。
+
+**普通终端用 Argent。** 安装依赖时已经带上了 Argent 客户端。执行下面的命令，在结果中找到已启动的 iOS 模拟器，复制它的 `udid`。找不到设备时先核对 [Argent 环境要求](https://docs.swmansion.com/argent/docs/fundamentals/installation/)。
 
 ```sh
-export DEVICE='your-simulator-udid'
-./target/release/mobile-visual-agent run --device "$DEVICE" --mode probe
-./target/release/mobile-visual-agent run --device "$DEVICE" --mode inspect --app com.apple.Preferences
-./target/release/mobile-visual-agent run --device "$DEVICE" --case examples/settings.ios.json
+./node_modules/.bin/argent run list-devices --json
 ```
 
-`probe` 检查能否找到设备，执行任务前请查看报告中的 `capabilities.automation`。`inspect` 列出可用的控件标识。最后一条命令进入「通用」，核对「关于本机」入口和返回按钮，再回到设置首页。终端最后一行的 `status` 是执行结果，`file` 是报告路径。
+将下方占位符换成刚才的 UDID。`mva_run` 是本页定义的终端函数，后面每次操作都使用这台设备。
 
-| 平台 | 当前验证范围 |
-| --- | --- |
-| iOS 模拟器 | Rust Release 版在 iPhone 17 Pro 模拟器、iOS 26.5 简体中文环境下，通过 T3 Device 面板跑通了「设置」「文件」用例和本地中文读取系统版本任务。 |
-| Android | Argent 驱动已接入自动化操作，设备标识填 Android serial。尚未连接设备实测。 |
-| iOS 真机与鸿蒙 | 默认驱动可以探测 Argent 列出的设备，暂未开放自然语言任务和固定用例执行。 |
-
-[验证记录](VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机、Argent 直连设备、真实远程模型推理、云设备和其他系统语言尚未实测。
+```sh
+DEVICE='替换为模拟器的 UDID'
+mva_run() {
+  "$MVA" run --device "$DEVICE" "$@"
+}
+```
 
 <details>
-<summary>使用 T3 Device 面板（可选）</summary>
+<summary><strong>T3 Device 面板用户展开这里</strong>，用下面的定义代替普通终端版本</summary>
 
-先在面板绑定的会话里打开目标应用。把 `PANEL` 设为该会话返回的 `agent-device` 命令绝对路径，设备命令都要带上面板参数。
+请让助手用 `device_list` 和 `device_open` 选择模拟器，在绑定会话中打开「设置」。用返回的设备 ID 和 `agentDevice.command` 绝对路径替换下面两个占位符。这个路径只适用于当前会话。
 
 ```sh
-./target/release/mobile-visual-agent run --device "$DEVICE" --panel "$PANEL" --case examples/settings.ios.json
+DEVICE='替换为面板设备 ID'
+PANEL='替换为本次会话的 agent-device 绝对路径'
+mva_run() {
+  "$MVA" run --device "$DEVICE" --panel "$PANEL" "$@"
+}
 ```
 
-批量取帧需要本地 iOS 模拟器、Runner 截图、批处理能力，以及能在截图写入时实时读取的共享目录。
+本页的模拟器实测使用了这条路径。批量取帧需要本地 iOS 模拟器、Runner 截图、批处理和能实时读取的共享目录。
 
 </details>
 
-## 自然语言任务
+### 3. 读出 iOS 版本
 
-临时操作用 `--task`，无需编写 JSON 文件。默认解析器支持一组有限的中文指令。先打开中文版「设置」首页，再执行下面的命令。
+先执行 `mva_run --mode probe`。看到 `"status":"pass"` 表示找到了设备。保持「设置」首页在前台，再执行下面这条命令。
 
 ```sh
-./target/release/mobile-visual-agent run --device "$DEVICE" --app com.apple.Preferences --open \
-  --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' --expect 通用
+mva_run --app com.apple.Preferences \
+  --task '打开通用，进入关于本机，读取 iOS 版本，返回两次' \
+  --expect 通用
 ```
 
-`--open` 会启动应用，应用可能恢复到上次的页面。`--expect` 独立检查最终页面上是否有完全匹配的文字或控件 ID。读取的值会显示在终端的 `readings` 中。
+手机应该回到设置首页。终端最后一行会包含以下字段，版本号随设备变化。这里省略了本次运行的 ID 和报告路径。
 
-| 决策方式 | 适用场景 | 传出的数据 |
+```json
+{"status":"pass","readings":[{"label":"iOS版本","value":"26.5"}]}
+```
+
+- `readings` 是从屏幕控件读到的内容。**版本号只出现在终端输出里**，任务报告不保存读数。
+- `--expect 通用` 单独核对结束时能否看到「通用」。如果读到了版本但没有回到预期页面，任务仍可能失败。
+- `file` 指向本次报告。想看它点了几次、每一步是否成功，可以打开这个文件，或把输出中的 `id` 传给 `"$MVA" status "运行 ID"`。
+
+## 自然语言任务
+
+默认的本地模式按你指定的步骤执行，不会自行推断路径。**只想说目标，让 AI 自己决定点哪里？** 根据你已有的工具选择下面一种方式。
+
+| 我想做什么 | 选择 | 需要什么 |
 | --- | --- | --- |
-| `local`（默认） | 已知每一步，使用「打开」「读取」「返回」等指令，目标写完整名称或 ID。 | 不请求模型。 |
-| `--planner model --allow-ui` | 只描述目标，由兼容 Chat Completions 的模型逐步决策。 | 任务、候选控件、选中状态和操作历史。发送整屏还需 `--allow-screen` 和支持图片的模型。 |
-| `--planner host --allow-ui` | 由已有的 AI 助手管理命令行进程。 | 通过标准输出和输入交换观察结果和决策。在普通终端单独运行会等待宿主回复。 |
+| 按已知步骤点击、读取、返回 | 默认 `local` | 有限的中文指令和控件全名，无需模型 |
+| 让当前对话里的 AI 看控件、选下一步 | `--planner host --allow-ui` | 能持续读写命令行进程的助手 |
+| 在终端直接给模型一个目标 | `--planner model --allow-ui` | 兼容 Chat Completions 的模型服务 |
+| 每次都跑相同操作并检查闪回 | [固定用例](#端到端测试) | `--case` 加用例文件，无需模型 |
 
-使用模型时，通过环境变量设置完整的 HTTPS 接口地址 `VISION_URL`、模型名 `VISION_MODEL` 和可选的 `VISION_TOKEN`。仅本机回环地址可用 HTTP。下面的示例让模型自己选择路径，起点是中文版「设置」首页。
+**用已有助手。** 把下面这段发给助手。助手通过标准输入输出回答每一轮。单独在终端运行 `host` 命令会一直等到收到回复或超时。
+
+> 请用 Mobile Visual Agent 的 host 模式，在设置首页开始，帮我找出「键盘」入口在哪一页，读出页标题，再回到首页。允许你读取当前候选控件和操作历史，每轮只选一个动作，最后用 `--expect 通用` 检查结果。
+
+**用模型服务。** 先在环境中配置 `VISION_URL`（完整的 HTTPS 接口地址，例如 `https://example.com/v1/chat/completions`，请替换为真实地址）和 `VISION_MODEL`。需要密钥时通过环境变量 `VISION_TOKEN` 提供。只有本机回环地址允许 HTTP。
 
 ```sh
-./target/release/mobile-visual-agent run --device "$DEVICE" --app com.apple.Preferences \
-  --planner model --allow-ui \
+mva_run --app com.apple.Preferences --planner model --allow-ui \
   --task '找到键盘选项所在的页面，读出页面标题，再回到设置首页' \
   --expect 通用
 ```
 
-每轮只能引用当前页面的控件。等待决策时，运行器会采集可点击区域的画面。如果观察到目标发生变化，即使后来恢复原样，运行器也会拒绝这次点击。执行前还会复核前台应用和目标。点击回执不明时不会自动重试。
+`--allow-ui` 允许将任务、候选控件、选中状态和操作历史交给助手或模型。只有在 `model` 模式下额外加 `--allow-screen` 才会发送整屏截图，需要支持图片的模型。请使用授权的测试数据和可信服务。
 
-任务在前台运行，支持导航、读取和等待。每次最多 16 轮，单轮决策上限 45 秒，整体上限 120 秒。需要检查点击后两秒内是否闪回时，请用固定用例。宿主交互协议和 Node.js 调用方式见[任务指南](TASKS.md)。
+等待 AI 回复时，运行器会监测候选区域。只要采到目标变化，即使后来恢复原样，也会拒绝过期点击。每项任务最多 16 轮，单轮决策上限 45 秒，整体上限 120 秒。更多指令和宿主协议见[任务指南](TASKS.md)。
 
 ## 端到端测试
 
-每个固定用例绑定一个应用，按顺序执行断言和点击。运行前先把应用切到指定起点。
+想在每次发版前重复验收同一个流程，可以用 `--case`。先打开「设置」首页，执行下面的命令。**本次只检查导航和画面变化，不读取版本号。**
 
-| 示例 | 起点 | 验收内容 |
+```sh
+mva_run --case examples/settings.ios.json
+```
+
+| 随附用例 | 从哪里开始 | 自动验收什么 |
 | --- | --- | --- |
-| [设置](examples/settings.ios.json) | 设置首页，「通用」可见 | 进入「通用」，确认「关于本机」和返回按钮可见，再返回首页。 |
-| [文件](examples/files.ios.json) | 中文界面，「最近项目」已选中 | 切换到「浏览」，再切回「最近项目」，两次都检查是否闪回。 |
+| [设置](examples/settings.ios.json) | 设置首页，「通用」可见 | 打开「通用」，确认「关于本机」和返回按钮可见，再返回首页 |
+| [文件](examples/files.ios.json) | 中文「文件」应用，「最近项目」已选中 | 切到「浏览」，再切回来，两次都检查有没有闪回 |
 
-### 接入自己的应用
+要试第二个例子，先手动打开「文件」，再执行 `mva_run --case examples/files.ios.json`。如果使用面板，请先在同一绑定会话里打开目标应用。
 
-将 `APP` 设为应用的 bundle ID 或包名。需要查看可见文字时，在可信终端加上 `--labels`。优先使用稳定的 ID，Android 资源 ID 带有包名前缀时要完整保留。
-
-```sh
-./target/release/mobile-visual-agent run --device "$DEVICE" --mode inspect --app "$APP"
-```
-
-把用例保存为 `gallery.json`。下面的 ID 为示例，执行前请换成实际应用和控件的标识。
-
-```json
-{
-  "version": 1,
-  "name": "切换到列表视图",
-  "app": "org.example.gallery",
-  "steps": [
-    { "expect": [{ "id": "gallery.root" }] },
-    {
-      "tap": { "id": "gallery.list" },
-      "instruction": "选择列表视图",
-      "watch": true,
-      "expect": [{ "id": "gallery.list", "selected": true }]
-    }
-  ]
-}
-```
-
-```sh
-./target/release/mobile-visual-agent validate --case gallery.json
-./target/release/mobile-visual-agent run --device "$DEVICE" --case gallery.json
-```
-
-| 字段 | 规则 |
-| --- | --- |
-| `app` | 必须与前台应用完全一致。出现弹窗或控件树被截断时中止。 |
-| `expect` | 每步必填，所有选择器都要在约 8 秒内唯一匹配。至少填写 `id` 或 `label`，可加 `kind` 和 `selected`。所有填写的字段都要匹配。 |
-| `tap` | 省略时只做断言。目标不唯一、不可用、位置越界或复核时发生变化，均不会点击。 |
-| `watch` | 点击步骤可选。观察点击前目标所在的矩形区域，适合位置稳定且外观有明显变化的控件。 |
-| `instruction` | 点击步骤可选。告诉视觉模型这一步的目标，默认使用点击选择器。 |
-
-默认的 `hybrid` 模式在本地检查控件和图像。使用 `--mode agent --allow-crops` 时，视觉模型会收到目标区域截图和操作说明。它只能批准或拒绝这次点击，步骤和验收条件仍由用例决定。
-
-自然语言任务和 JSON 用例都要求在单个应用内有可识别的控件。目前不支持任意坐标、滑动、输入文字或跨应用操作。请先审查要执行的内容，按钮过滤无法阻止所有有副作用的操作。
+**换成自己的应用**时，先打开目标页面，把 `APP` 设为它的 bundle ID 或包名。用 `mva_run --mode inspect --app "$APP"` 读取控件 ID，再按[自定义用例示例](docs/REFERENCE.zh-CN.md#接入自己的应用)编写步骤。当前支持单应用内可识别控件的点击和断言，暂不支持滑动、输入文字或跨应用流程。
 
 ## 视觉检查
+
+「浏览」选中后又闪回了一帧，最后仍处于选中状态。只检查最终页面很容易漏掉这个问题。固定用例在点击步骤中设置 `"watch": true`，就能检查这段过程。普通 `--task` 不做这项检查。
 
 ![两次采样的最终状态相同，第二次在 900 毫秒时出现了一帧旧样式，因此失败](docs/images/watch.svg)
 
@@ -172,18 +151,9 @@ export DEVICE='your-simulator-udid'
 
 在 Rust 版的[模拟器实测](VERIFICATION.md)中，每个受观察的步骤在两秒内采到 17～20 帧。两次采样之间的短暂变化可能漏检。持续动画、遮挡和布局移动也可能让结果难以判定。
 
-<details>
-<summary>取帧方式、判定阈值与录像复核</summary>
-
-Argent 在点击后连续请求截图。面板将一次点击与 24 次截图放在同一批次，边写入边读取。时间戳取自 SDK 返回或本机文件写入，无法代表设备屏幕刷新时间。点击前后至少要有 2% 的像素不同，任一 RGB 通道差值达到 24 即视为像素变化。这些阈值尚未跨机型标定。
-
-安装 FFmpeg 且驱动支持录制时，可以加 `--video`，通过录像时间戳独立复核开启观察的步骤。任一来源发现回退均判失败。如果只有录像采样存在间隔过大的问题，仍保留完整的在线检查结论。
-
-</details>
-
 ## 报告与持续集成
 
-每次运行都会生成 `.runs/<id>/report.json`。在 CI 中可根据退出码判断结果。
+每次设备运行都会生成 `.runs/<id>/report.json`。在 CI 中可根据退出码判断结果。
 
 | 退出码 | 状态 | 含义 |
 | --- | --- | --- |
@@ -195,28 +165,30 @@ Argent 在点击后连续请求截图。面板将一次点击与 24 次截图放
 
 密钥请放在环境变量中。控件文字、读取值、局部截图和整屏都可能包含隐私信息。任务报告不写入任务原文、读取值和整屏。固定用例加 `--evidence` 才会保存采样裁片。设备工具和模型服务各自有独立的数据留存策略。
 
-- **后台运行**　固定用例可把 `run` 换成 `submit`。通过 `./target/release/mobile-visual-agent status "$RUN_ID"` 查询，用 `./target/release/mobile-visual-agent stop "$RUN_ID"` 请求停止。停止无法撤销已下发的动作，回执不明时请先检查设备现场。
-- **多设备并行**　复制[矩阵模板](matrix.example.json)，替换设备标识，配置各行指定的 HTTPS 地址和令牌环境变量，再执行 `./target/release/mobile-visual-agent matrix "$MATRIX_FILE"`。每行使用独立进程，设备不能重复。模板默认只探测。要运行用例，将 `mode` 改为 `hybrid` 并填写相对启动目录的 `case` 路径。
-- **Argent 回放**　`./target/release/mobile-visual-agent run --device "$DEVICE" --mode replay --file "$REVIEWED_FLOW"` 直接交给 Argent 检查并执行已审核的 YAML 流程，不经过 JSON 运行器的检查。
+## 常见问题
 
-<details>
-<summary>作为 Node.js 库接入</summary>
+| 现象 | 先做什么 |
+| --- | --- |
+| 找不到 `mva_run` 或提示命令不存在 | 回到仓库根目录，在当前终端重新设置 `MVA`、`DEVICE` 和第 2 步的函数。新终端不会继承它们。 |
+| `device_unavailable` 或 `wrong_device` | 核对运行中的 UDID。面板路径与设备 ID 必须来自同一次绑定。 |
+| 探测成功却提示 `unsupported_device` | 打开探测报告，确认 `capabilities.automation` 为 `true`。能枚举到设备并不代表能执行任务。 |
+| `wrong_foreground` 或 `target_not_found` | 确认应用、页面起点和语言。可在可信终端执行 `mva_run --mode inspect --app com.apple.Preferences --labels` 查看实际名称。 |
+| `unsupported_local_command` | 本地模式需要写明操作顺序。只有目标描述时，请改用 `host` 或 `model`。 |
+| `stale_target` 或回执为 `unknown` | 先看设备当前状态。前者表示目标已变化，后者表示动作可能已经执行。不要直接重复点击。 |
 
-从 [index.mjs](index.mjs) 导入接口。在仓库根目录运行以下 ES 模块前，先设置 `CASE_FILE` 和 `DEVICE`。
+## 设备支持
 
-```js
-import { readFile } from 'node:fs/promises'
-import { argent, runScenario } from './index.mjs'
+| 平台 | 当前验证范围 |
+| --- | --- |
+| iOS 模拟器 | Rust Release 版在 iPhone 17 Pro 模拟器、iOS 26.5 简体中文环境下，通过 T3 Device 面板跑通了「设置」「文件」用例和本地中文读取系统版本任务。 |
+| Android | Argent 驱动已接入自动化操作，设备标识填 Android serial。尚未连接设备实测。 |
+| iOS 真机与鸿蒙 | 默认驱动可以探测 Argent 列出的设备，暂未开放自然语言任务和固定用例执行。 |
 
-const scenario = JSON.parse(await readFile(process.env.CASE_FILE, 'utf8'))
-const driver = argent(process.env.DEVICE)
-const result = await runScenario(scenario, { driver })
-console.log(result.status)
-```
+[验证记录](VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机、Argent 直连设备、真实远程模型推理、云设备和其他系统语言尚未实测。
 
-调用方负责设备独占和产物目录。自定义驱动需实现 `tree(signal)`、`capture(signal)` 和 `tap(frame, signal, ref)`，分别提供标准化节点树、PNG 字节和点击确认。矩形的 `x`、`y`、`width`、`height` 使用相对于屏幕宽高的归一化坐标。执行失败时抛出错误。
+## 继续使用
 
-</details>
+[接入自己的应用](docs/REFERENCE.zh-CN.md#接入自己的应用) · [取帧与录像](docs/REFERENCE.zh-CN.md#取帧与录像) · [后台任务与多设备](docs/REFERENCE.zh-CN.md#后台任务与多设备) · [Node.js 接入](docs/REFERENCE.zh-CN.md#nodejs-接入) · [运行器与设备驱动](docs/REFERENCE.zh-CN.md#运行器与设备驱动)
 
 ## 许可协议
 
