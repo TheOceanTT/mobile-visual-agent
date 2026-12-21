@@ -300,8 +300,12 @@ pub async fn dispatch(
         let mut cursor = live.seq();
         let collect = async {
             let mut start = None;
+            let deadline = Instant::now() + Duration::from_secs(3);
             loop {
-                let frame = live.after(cursor).await?;
+                let frame = tokio::select! {
+                    result = live.after(cursor) => result?,
+                    _ = tokio::time::sleep_until(deadline), if live.on_change() => break,
+                };
                 cursor = frame.seq;
                 let elapsed = frame.received - *start.get_or_insert(frame.received);
                 watch.receive_image(&frame.pixels, frame.received, step, evidence)?;

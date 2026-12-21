@@ -60,7 +60,8 @@ mva_run --stream-url http://127.0.0.1:9100/ --case examples/settings.ios.json
 mva_run --stream-url tcp://127.0.0.1:1234 --app "$APP" --task '打开详情' --expect 详情
 ```
 
-- **Local Argent**. After device discovery, `--live` uses `ARGENT_TOOLS_URL` or the installed `argent server status --json`. It checks the device ID returned by Argent 0.38.0's internal `/preview/simulator-server/{id}` endpoint before connecting. This endpoint can change on upgrade. It cannot be combined with `--panel`.
+- **[Physical iPhone](GUIDE.md#physical-iphone)**. Use Argent’s bundled AVFoundation helper over loopback MJPEG. The `stream.onChange` flag indicates that a static screen can stop sending frames.
+- **iOS simulator and Android**. After device discovery, `--live` uses `ARGENT_TOOLS_URL` or the installed `argent server status --json`. It checks the device ID returned by Argent 0.38.0's internal `/preview/simulator-server/{id}` endpoint before connecting. This endpoint can change on upgrade. It cannot be combined with `--panel`.
 - **MJPEG**. Provide multipart JPEG over HTTP, for example a running [WebDriverAgent MJPEG server](https://github.com/appium/WebDriverAgent/blob/master/WebDriverAgentLib/Utilities/FBMjpegServer.m). WDA produces the JPEGs. The runtime opens one connection.
 - **H.264**. Provide raw Annex B over TCP. Follow the [scrcpy standalone server guide](https://github.com/Genymobile/scrcpy/blob/master/doc/develop.md#standalone-server) for the matching server version. Use `tunnel_forward=true audio=false control=false raw_stream=true video_codec=h264` and forward the video socket locally. Each run needs a server accepting a new connection.
 - **Explicit URLs**. `--stream-url` accepts loopback addresses without credentials, query strings or fragments. You supply the service, port forwarding and device match. Actions still require a supported device driver.

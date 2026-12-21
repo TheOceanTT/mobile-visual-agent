@@ -60,7 +60,8 @@ mva_run --stream-url http://127.0.0.1:9100/ --case examples/settings.ios.json
 mva_run --stream-url tcp://127.0.0.1:1234 --app "$APP" --task '打开详情' --expect 详情
 ```
 
-- **本地 Argent**　`--live` 在探测设备后读取 `ARGENT_TOOLS_URL` 或本项目安装的 `argent server status --json`。它使用 Argent 0.38.0 的内部预览接口 `/preview/simulator-server/{id}`，校验返回的设备 ID，再连接视频。该接口可能随 Argent 升级变化。不支持与 `--panel` 同用。
+- **[iPhone 真机](GUIDE.zh-CN.md#iphone-真机)**　使用 Argent 随包提供的 AVFoundation 采集工具和本机 MJPEG。报告中 `stream.onChange` 表示静止时允许不发帧。
+- **iOS 模拟器和 Android**　`--live` 在探测设备后读取 `ARGENT_TOOLS_URL` 或本项目安装的 `argent server status --json`。它使用 Argent 0.38.0 的内部预览接口 `/preview/simulator-server/{id}`，校验返回的设备 ID，再连接视频。该接口可能随 Argent 升级变化。不支持与 `--panel` 同用。
 - **MJPEG**　HTTP 输入须为连续的 multipart JPEG，例如已启动的 [WebDriverAgent MJPEG 服务](https://github.com/appium/WebDriverAgent/blob/master/WebDriverAgentLib/Utilities/FBMjpegServer.m)。WDA 自己采集 JPEG，运行器只建立一次连接。
 - **H.264**　TCP 输入须为裸 Annex B 码流。可按 [scrcpy 独立服务说明](https://github.com/Genymobile/scrcpy/blob/master/doc/develop.md#standalone-server) 启动同版本的服务端，使用 `tunnel_forward=true audio=false control=false raw_stream=true video_codec=h264`，将视频端口转发到本机。每次执行需要可接受新连接的服务。
 - **独立流**　`--stream-url` 只接受本机地址，不能带账号、查询参数或片段。运行器不会安装服务、配置端口转发或校验手填视频源的设备身份。设备操作仍由原驱动负责，视频源不扩展设备支持范围。

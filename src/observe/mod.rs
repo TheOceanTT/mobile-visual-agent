@@ -16,8 +16,8 @@ pub struct Args {
     /// Describe the visible behavior to check
     #[arg(long)]
     task: String,
-    /// Discover the preview for --device using local Argent
-    #[arg(long, requires = "device", conflicts_with = "stream_url")]
+    /// Discover a live device stream using local Argent
+    #[arg(long, conflicts_with = "stream_url")]
     live: bool,
     #[arg(long, requires = "live")]
     device: Option<String>,
@@ -70,9 +70,10 @@ pub async fn start(args: Args) -> Result<u8> {
     ensure!(!args.task.trim().is_empty(), "task_required");
     let device = if let Some(url) = &args.stream_url {
         crate::live::format(url)?;
-        format!("stream:{url}")
+        Some(format!("stream:{url}"))
     } else {
-        args.device.context("stream_required")?
+        ensure!(args.live, "stream_required");
+        args.device
     };
     let settings = Settings {
         model: VisionModel::configured()?,
@@ -110,45 +111,55 @@ impl Settings {
         opts: &Options,
         dir: &Path,
         id: &str,
+        driver: Option<&mut Driver>,
         report: &mut Value,
     ) -> Result<()> {
-        let (url, mut driver) = match &opts.stream_url {
-            Some(url) => (url.clone(), None),
+        let on_change = crate::is_physical_ios(&report["capabilities"]);
+        let url = match &opts.stream_url {
+            Some(url) => url.clone(),
             None => {
-                let driver = Driver::launch(&opts.device, None, dir, id)?;
-                let url = timeout(Duration::from_secs(30), async {
-                    report["capabilities"] = driver.call("probe", Value::Null).await?;
-                    if opts.natural && opts.app.is_some() {
-                        crate::ask::foreground(&driver, opts.app.as_deref()).await?;
+                let driver = driver.as_deref().context("driver_required")?;
+                let mut seconds = 30;
+                if on_change {
+                    seconds += crate::IPHONE_STREAM_START_SECS;
+                    if opts.app.is_some() {
+                        seconds += crate::IPHONE_RUNNER_START_SECS;
+                    }
+                }
+                let url = timeout(Duration::from_secs(seconds), async {
+                    if let Some(app) = &opts.app {
+                        if on_change && opts.allow_navigation && opts.allow_ui {
+                            driver.call("open", json!(app)).await?;
+                        }
+                        crate::ask::foreground(driver, Some(app)).await?;
                     }
                     driver.call("streamUrl", Value::Null).await
                 })
                 .await
                 .context("stream_discovery_timeout")??;
-                (
-                    url.as_str().context("invalid_stream_url")?.to_owned(),
-                    Some(driver),
-                )
+                url.as_str().context("invalid_stream_url")?.to_owned()
             }
         };
-        let live = Live::start(&url).await?;
+        let live = Live::start(&url, on_change).await?;
         let (mut live, region) = match self.region {
             Some(region) => (live, region),
             None => {
-                crate::ask::prepare(&self.model, &self.task, live, driver.as_mut(), opts, report)
-                    .await?
+                crate::ask::prepare(&self.model, &self.task, live, driver, opts, report).await?
             }
         };
-        if let Some(mut d) = driver {
-            d.close().await?;
-        }
         let first = if opts.natural {
             live.next(None).await?
         } else {
             live.after(0).await?
         };
-        let deadline = first.instant + Duration::from_secs(self.seconds);
-        let mut tracker = Tracker::new(first, region)?;
+        // 定位期间页面可能一直没变。观察窗口从定位完成时开始，不能扣掉推理耗时。
+        let origin = if on_change {
+            std::time::Instant::now()
+        } else {
+            first.instant
+        };
+        let deadline = origin + Duration::from_secs(self.seconds);
+        let mut tracker = Tracker::new(first, region, origin)?;
         let recording = opts
             .video
             .then(|| {
@@ -242,11 +253,9 @@ impl Settings {
             scheduler.receive(&samples, report).await?;
         }
         let quiet_tail = changes > 0 && tracker.last.sample.ms - window.first.sample.ms >= 500;
-        if window.changes > 0 || quiet_tail || scheduler.requests == 0 {
-            ensure!(
-                tracker.last.sample.seq > window.first.sample.seq,
-                "stream_stalled"
-            );
+        if tracker.last.sample.seq > window.first.sample.seq
+            && (window.changes > 0 || quiet_tail || scheduler.requests == 0)
+        {
             scheduler.submit(window, &tracker.last, &samples, report);
             scheduler.receive(&samples, report).await?;
         }
@@ -259,6 +268,8 @@ impl Settings {
             ("fail", Some("visual_anomaly"))
         } else if scheduler.replay_anomaly {
             ("review", Some("replay_anomaly"))
+        } else if on_change && changes == 0 {
+            ("review", Some("no_observed_activity"))
         } else if max_gap > MAX_GAP_MS {
             ("review", Some("sampling_gap"))
         } else if scheduler.uncovered > 0 {

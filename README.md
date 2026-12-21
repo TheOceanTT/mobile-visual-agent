@@ -23,7 +23,7 @@ MVA=./target/release/mobile-visual-agent
 
 ## Ask in one sentence
 
-[Configure the model and screen access](docs/GUIDE.md#one-sentence-tasks), then open the app. While watching, type a follow-up such as “Did it just jump?”
+[Configure the model and screen access](docs/GUIDE.md#one-sentence-tasks), then open the app. The runner discovers USB iPhones, iOS simulators and Android devices. While watching, type a follow-up such as “Did it just jump?”
 
 ```sh
 "$MVA" "Check whether the reply streams smoothly and stays at the bottom"
@@ -35,16 +35,14 @@ Open the [HTML report](docs/GUIDE.md#observation-report) printed by the CLI. Set
 
 Use one row per case. Fill in **id, task and expect**. [Visual checks and recovery steps](docs/GUIDE.md#test-suites) are optional.
 
-Open Settings on an iOS simulator set to Simplified Chinese. With 通用 (General) visible, use the first command to find the simulator UDID.
+Open Settings on an iOS simulator set to Simplified Chinese. With 通用 (General) visible, run the suite and choose the simulator if prompted.
 
 ```sh
-./node_modules/.bin/argent run list-devices --json
-DEVICE='replace-with-simulator-udid'
-"$MVA" test examples/suite.xlsx --device "$DEVICE" --app com.apple.Preferences --evidence
+"$MVA" test examples/suite.xlsx --app com.apple.Preferences --evidence
 ```
 
 Open the `html` path printed by the CLI. The default uses screenshots. Install FFmpeg and add [`--live`](docs/REFERENCE.md#capture-and-video) for live video.
 
-[Watch a streaming reply](docs/GUIDE.md#continuous-observation) · [Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Verification](VERIFICATION.md)
+[Physical iPhone](docs/GUIDE.md#physical-iphone) · [Watch a streaming reply](docs/GUIDE.md#continuous-observation) · [Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Test your app](docs/REFERENCE.md#add-your-own-app) · [Devices](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting) · [Verification](VERIFICATION.md)
 
 [MIT + NO CLAUDE](LICENSE) · [Third-party components](THIRD_PARTY.md)

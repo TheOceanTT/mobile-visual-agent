@@ -5,7 +5,7 @@ import { createServer as createTcpServer } from 'node:net'
 import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as wait } from 'node:timers/promises'
 import { PNG } from 'pngjs'
 import { binary } from '../cli.mjs'
+import { helperPath, phoneTree } from '../src/iphone.mjs'
 
 const run = promisify(execFile)
 const app = 'org.example.rust'
@@ -20,7 +21,7 @@ const app = 'org.example.rust'
 async function fixture(t) {
   const device = randomUUID()
   const dir = await mkdtemp(join(tmpdir(), 'mobile-rust-'))
-  const state = { calls: [], prompts: [], taps: 0 }
+  const state = { calls: [], prompts: [], taps: 0, releases: [] }
   const frame = { x: 0.1, y: 0.1, width: 0.5, height: 0.5 }
   const server = createServer(async (req, res) => {
     if (req.url === '/tools') return res.end(JSON.stringify({ tools: [] }))
@@ -45,7 +46,27 @@ async function fixture(t) {
     }
     const method = req.url.split('/').at(-1)
     state.calls.push(method)
+    const session = req.headers['x-argent-session']
+    const reject = code => res.writeHead(409).end(JSON.stringify({
+      error: 'Private device details must stay out of the report', error_code: code, error_kind: 'validation'
+    }))
+    if (method === 'release-device') {
+      const args = JSON.parse(body)
+      state.releases.push({ session, args })
+      if (state.releaseError) return reject(state.releaseError)
+      const owned = session && session === state.owner && args.udid === device
+      if (owned) state.owner = undefined
+      return res.end(JSON.stringify({ data: { released: owned ? [device.toUpperCase()] : [] } }))
+    }
+    if (method !== 'list-devices' && method !== 'e2e-check') {
+      if (state.owner && session !== state.owner) return reject('DEVICE_IN_USE')
+      state.owner = session
+    }
+    if (method === 'ui-tree' && state.onTree) return state.onTree()
+    if (method === 'describe') state.describeArgs = JSON.parse(body)
+    if (method === 'launch-app') state.launchArgs = JSON.parse(body)
     if (method === 'gesture-tap') {
+      state.tapArgs = JSON.parse(body)
       state.taps++
       if (state.onTap) await state.onTap()
     }
@@ -53,6 +74,10 @@ async function fixture(t) {
     const data = {
       'list-devices': { devices: state.devices ?? [{ udid: device, kind: 'simulator', platform: 'ios', state: 'Booted' }] },
       'foreground-app': { bundleId: app },
+      'launch-app': { launched: true, bundleId: app },
+      describe: state.description ?? description('  AXButton "' + root.label + '" id="go" (0.1,0.1,0.5,0.5)'),
+      'e2e-check': { problems: [] },
+      'e2e-execute': { ok: true, steps: [] },
       'ui-tree': { schemaVersion: 1, foregroundApp: app, roots: state.roots ? state.roots().map(n => ({ type: 'button', frame, children: [], ...n })) : [root] },
       screenshot: { image: { __argentArtifact: true, id: 'screen', filename: 'screen.png', mimeType: 'image/png' } },
       'gesture-tap': { tapped: true }
@@ -81,6 +106,215 @@ async function fixture(t) {
     steps: [{ tap: { id: 'go' }, watch: true, expect: [{ label: '已打开' }] }] }))
   return { device, state, call, track, env, path }
 }
+
+test('inspect 后立即 run，各自用原会话释放同一台设备', async t => {
+  const { call, device, state } = await fixture(t)
+  const inspect = await call('run', '--device', device, '--app', app, '--mode', 'inspect')
+  const task = await call('run', '--device', device, '--app', app, '--task', '点击打开', '--expect', '已打开')
+  assert.notEqual(inspect.id, task.id)
+  assert.equal(state.taps, 1)
+  assert.equal(state.owner, undefined)
+  assert.deepEqual(state.releases, [inspect, task].map(({ id }) => ({ session: id, args: { udid: device } })))
+  for (const result of [inspect, task]) {
+    const report = JSON.parse(await readFile(result.file))
+    assert.equal(report.argentRelease, 'released')
+    assert.equal(report.localLockReleased, true)
+    assert.equal(report.released, true)
+  }
+})
+
+test('回放结束后释放 e2e-execute 占用的设备', async t => {
+  const f = await fixture(t)
+  const result = await f.call('run', '--device', f.device, '--mode', 'replay', '--file', f.path)
+  assert.deepEqual(f.state.calls, ['list-devices', 'e2e-check', 'e2e-execute', 'release-device'])
+  assert.deepEqual(f.state.releases, [{ session: result.id, args: { udid: f.device } }])
+  assert.equal(f.state.owner, undefined)
+})
+
+test('读取控件时终端 Ctrl+C，桥接进程仍用原会话释放设备', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t)
+  const child = spawn(binary, ['run', '--device', f.device, '--mode', 'inspect', '--app', app],
+    { env: f.env, detached: true, timeout: 10000 })
+  const exited = once(child, 'close')
+  // 向整个前台进程组发信号，模拟终端中断时仍有请求未返回。
+  f.state.onTree = () => process.kill(-child.pid, 'SIGINT')
+  let stdout = ''
+  for await (const chunk of child.stdout) stdout += chunk
+  assert.equal((await exited)[0], 4)
+  const result = f.track(JSON.parse(stdout))
+  assert.equal(result.reason, 'stop_requested')
+  assert.deepEqual(f.state.releases, [{ session: result.id, args: { udid: f.device } }])
+  assert.equal(f.state.owner, undefined)
+})
+
+test('保留 Argent DEVICE_IN_USE 错误码和其他会话持有的设备锁', async t => {
+  const f = await fixture(t)
+  const owner = f.state.owner = randomUUID()
+  const result = await askExit(f, 3, 'run', '--device', f.device, '--app', app, '--mode', 'inspect')
+  assert.equal(result.reason, 'DEVICE_IN_USE')
+  const report = JSON.parse(await readFile(result.file))
+  assert.equal(report.reason, 'DEVICE_IN_USE')
+  assert.equal(report.argentRelease, 'not_held')
+  assert.ok(!JSON.stringify(report).includes('Private device'))
+  assert.equal(f.state.owner, owner)
+})
+
+test('释放失败单独记录，保留原任务错误并清除本地锁', async t => {
+  const f = await fixture(t)
+  f.state.releaseError = 'RELEASE_FAILED'
+  const run = () => askExit(f, 3, 'run', '--device', f.device, '--app', app, '--task', '确认打开')
+  const first = await run()
+  assert.equal(first.reason, 'RELEASE_FAILED')
+  const report = JSON.parse(await readFile(first.file))
+  assert.equal(report.localLockReleased, true)
+  assert.equal(report.argentRelease, 'failed')
+  assert.equal(report.released, false)
+  const next = await run()
+  assert.equal(next.reason, 'DEVICE_IN_USE')
+  assert.equal(next.cleanupError, 'RELEASE_FAILED')
+})
+
+function description(...lines) {
+  return { source: 'xcuitest-runner', bundleId: app, description: [
+    'Source: xcuitest-runner | Mode: nested | Frame: (x,y,w,h) [0,1]',
+    'ROOT Application (0,0,1,1)', ...lines
+  ].join('\n') }
+}
+
+async function iphone(t) {
+  const f = await fixture(t)
+  f.state.devices = [{ platform: 'ios', kind: 'device', state: 'connected', transportType: 'wired',
+    udid: f.device, model: 'iPhone 16', name: 'Test’s iPhone' }]
+  f.env.ARGENT_HOME_DIR = dirname(f.path)
+  return f
+}
+
+test('自动发现跳过不可用的真机，普通命令和环境变量都能选定设备', async t => {
+  const f = await iphone(t)
+  const [phone] = f.state.devices
+  for (const patch of [{ transportType: 'localNetwork' }, { state: 'paired' }, { model: 'iPad Pro' },
+    { claim: 'another session' }, { developerModeEnabled: false }]) {
+    f.state.devices.push({ ...phone, udid: randomUUID(), ...patch })
+  }
+  await f.call('run', '--mode', 'inspect', '--app', app)
+  assert.equal(f.state.launchArgs.udid, f.device)
+  assert.equal(f.state.calls.filter(m => m === 'list-devices').length, 2)
+  const sim = { platform: 'ios', kind: 'simulator', state: 'Booted', udid: randomUUID() }
+  f.state.devices.push(sim)
+  f.env.DEVICE = sim.udid
+  const probe = await f.call('run', '--mode', 'probe')
+  assert.equal(JSON.parse(await readFile(probe.file)).capabilities.kind, 'simulator')
+  const explicit = await f.call('run', '--mode', 'probe', '--device', f.device)
+  assert.equal(JSON.parse(await readFile(explicit.file)).capabilities.kind, 'device')
+  assert.equal(f.state.calls.filter(m => m === 'list-devices').length, 4)
+})
+
+test('自然语言指定 iPhone 真机或模拟器时只选匹配类型，无匹配时不改选', async t => {
+  const f = await iphone(t)
+  const [phone] = f.state.devices
+  const sim = { platform: 'ios', kind: 'simulator', state: 'Booted', udid: randomUUID() }
+  f.state.devices.unshift(sim, { platform: 'android', kind: 'device', state: 'device', serial: 'android' })
+  let platform
+  f.state.reply = messages => {
+    if (messages[0].content.includes('将用户的一句话分流')) return { kind: 'task', platform }
+    const { history } = JSON.parse(messages[1].content[0].text)
+    return { action: history.length ? 'done' : 'read', ref: 1 }
+  }
+  const args = ['--app', app, '--allow-ui', '--allow-actions']
+  platform = 'iphone'
+  const out = await f.call('ask', '在 iPhone 真机查看首页', ...args)
+  assert.equal(f.state.launchArgs.udid, phone.udid)
+  assert.equal(JSON.parse(await readFile(out.file)).capabilities.kind, 'device')
+  assert.ok(!JSON.stringify(f.state.prompts).includes(phone.udid))
+  platform = 'ios-simulator'
+  const simulator = await f.call('ask', '在 iOS 模拟器查看首页', ...args)
+  assert.equal(JSON.parse(await readFile(simulator.file)).capabilities.kind, 'simulator')
+  platform = 'iphone'
+  phone.claim = 'another session'
+  assert.equal((await askExit(f, 3, 'ask', '在 iPhone 真机查看首页', ...args)).reason, 'DEVICE_IN_USE')
+  f.state.devices.pop()
+  assert.equal((await askExit(f, 3, 'ask', '在 iPhone 真机查看首页', ...args)).reason, 'device_unavailable')
+  assert.equal(f.state.taps, 0)
+})
+
+test('多台 iPhone 非交互不代选，后台和面板无指定设备时不发现', async t => {
+  const f = await iphone(t)
+  f.state.devices.push({ ...f.state.devices[0], name: 'Second phone', udid: randomUUID() })
+  assert.equal((await askExit(f, 3, 'run', '--mode', 'probe')).reason, 'ambiguous_device')
+  assert.equal((await askExit(f, 3, 'submit', '--case', f.path)).reason, 'device_required')
+  assert.equal((await askExit(f, 3, 'run', '--mode', 'probe', '--panel', '/unused')).reason, 'device_required')
+  assert.deepEqual(f.state.calls, ['list-devices'])
+})
+
+test('真机原始快照解析保留可见状态，排除输入子树、越界控件和不完整快照', () => {
+  const data = description(
+    '  Window (0,0,1,1)',
+    '    AXTextField "密码" (0,0,1,0.1)',
+    '      AXStaticText "hidden" (0,0,0.2,0.1)',
+    '    AXButton "打开" value="1" id="open" [selected,disabled] (0.1,0.2,0.3,0.4)',
+    '    AXStaticText "系统版本" value="26.5" (0,0.5,1,0.2)',
+    '    AXButton "离屏" (0,1,1,0)')
+  const { nodes } = phoneTree(data)
+  assert.deepEqual(nodes.map(n => n.label), [undefined, '打开', '系统版本'])
+  assert.equal(nodes[1].identifier, 'open')
+  assert.equal(nodes[1].disabled, true)
+  assert.equal(nodes[1].selected, true)
+  assert.equal(nodes[2].value, '26.5')
+  assert.throws(() => phoneTree({ ...data, hint: 'truncated' }), /incomplete_ios_snapshot/)
+  assert.throws(() => phoneTree(description('  Alert (0,0,1,1)')), /alert_present/)
+  assert.throws(() => phoneTree(description('  AXButton "错误" @(0,0)')), /invalid_ios_description/)
+  assert.throws(() => phoneTree(description('  AXButton "错误" (0,0,2,1)')), /invalid_bounds/)
+})
+
+test('iPhone 探测、inspect 和自然语言导航共用真机 Runner 协议', async t => {
+  const f = await iphone(t)
+  const probe = await f.call('run', '--device', f.device, '--mode', 'probe')
+  const info = JSON.parse(await readFile(probe.file))
+  assert.equal(info.capabilities.automation, true)
+  assert.equal(info.capabilities.live, true)
+  assert.equal(info.argentRelease, 'not_used')
+  await f.call('run', '--device', f.device, '--app', app, '--mode', 'inspect')
+  assert.deepEqual(f.state.calls, ['list-devices', 'list-devices', 'launch-app', 'describe', 'release-device'])
+  assert.deepEqual(f.state.launchArgs, { udid: f.device, bundleId: app })
+  assert.deepEqual(f.state.describeArgs, { udid: f.device, raw: true })
+  f.state.reply = () => f.state.prompts.length === 1 ? { kind: 'task', platform: 'ios' }
+    : { action: f.state.taps ? 'done' : 'tap', ref: 1 }
+  const result = await f.call('ask', '打开详情', '--device', f.device, '--app', app, '--allow-actions', '--allow-ui')
+  assert.equal(result.status, 'pass')
+  assert.deepEqual(f.state.tapArgs, { udid: f.device, x: 0.35, y: 0.35 })
+  assert.equal(f.state.taps, 1)
+  assert.equal(f.state.calls.includes('foreground-app'), false)
+  assert.equal(f.state.calls.includes('ui-tree'), false)
+  assert.equal(f.state.owner, undefined)
+})
+
+test('iPhone 测试集复用已绑定应用，检查页面后回收会话', async t => {
+  const f = await iphone(t)
+  const file = f.path + '.csv'
+  await writeFile(file, 'id,task,expect\nA,确认打开,打开\nB,确认打开,打开\n')
+  const out = await f.call('test', file, '--app', app)
+  const report = JSON.parse(await readFile(out.file))
+  assert.deepEqual(report.cases.map(row => row.status), ['pass', 'pass'])
+  assert.equal(f.state.calls.filter(c => c === 'launch-app').length, 1)
+  assert.equal(report.argentRelease, 'released')
+  assert.equal(f.state.taps, 0)
+})
+
+test('真机未连 USB、关闭开发者模式、应用变化时均不点击', async t => {
+  const f = await iphone(t)
+  const task = () => askExit(f, 3, 'run', '--device', f.device, '--app', app, '--task', '点击打开')
+  const phone = f.state.devices[0]
+  phone.transportType = 'localNetwork'
+  assert.equal((await task()).reason, 'ios_usb_required')
+  phone.transportType = 'wired'
+  phone.developerModeEnabled = false
+  assert.equal((await task()).reason, 'ios_developer_mode_required')
+  phone.developerModeEnabled = true
+  f.state.description = { ...description('  AXButton "打开" (0,0,1,1)'), bundleId: 'org.example.other' }
+  assert.equal((await task()).reason, 'wrong_foreground')
+  assert.equal(f.state.taps, 0)
+  assert.equal(f.state.owner, undefined)
+})
 
 test('Rust CLI 使用真实 SDK 回环和模型接口，未授权时只发送控件', async t => {
   const { call, device, state } = await fixture(t)
@@ -143,6 +377,8 @@ test('后台任务持有设备锁，停止后释放锁且不会重发点击', as
     await wait(30)
   }
   assert.equal(report.status, 'stopped')
+  assert.equal(report.argentRelease, 'released')
+  assert.deepEqual(state.releases, [{ session: id, args: { udid: device } }])
   assert.equal(report.released, true)
   assert.equal(state.taps, 1)
 })
@@ -187,6 +423,149 @@ async function feed(t, codec, sample) {
 
 const hasDecoder = await run('ffmpeg', ['-version']).then(() => true, () => false)
 const streaming = { skip: !hasDecoder && '需要 FFmpeg' }
+
+// 用独立子进程模拟 USB 工具的事件协议。FFmpeg、Rust 采样和 SDK 均走实际链路。
+async function captureHelper(f, event) {
+  const path = await helperPath(f.env.ARGENT_HOME_DIR)
+  await mkdir(dirname(path), { recursive: true })
+  await rm(path + '.closed', { force: true })
+  await writeFile(path, `#!/usr/bin/env node
+const fs = require('node:fs')
+if (process.argv[2] !== '--name' || process.argv[3] !== 'Test’s iPhone') process.exit(2)
+function exit() { fs.writeFileSync(__filename + '.closed', 'closed'); process.exit(0) }
+process.on('SIGTERM', exit)
+process.stdin.on('end', exit).resume()
+console.log(JSON.stringify({event: 'awaiting_permission'}))
+console.log(JSON.stringify(${JSON.stringify(event)}))
+`, { mode: 0o700 })
+  return async () => assert.equal(await readFile(path + '.closed', 'utf8'), 'closed')
+}
+
+test('iPhone 只读观察自动连接采集工具，不启动应用、不调用截图，生成 HTML 后关闭采集', streaming, async t => {
+  const f = await iphone(t)
+  let frames = 0
+  const url = await feed(t, 'mpjpeg', () => Number(++frames > 12))
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  f.state.devices[0].developerModeEnabled = false
+  f.env.MVA_ALLOW_SCREEN = '1'
+  f.state.reply = messages => f.state.prompts.length === 1 ? watchPlan
+    : f.state.prompts.length === 2 ? located : observeReply(messages[1].content, 'normal')
+  const out = await f.call(streamingGoal)
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.stream.source, 'mpjpeg')
+  assert.ok(report.stream.frames > 12)
+  assert.equal(report.summary.changedFrames, 1)
+  assert.ok((await readFile(out.html, 'utf8')).includes('mpjpeg'))
+  assert.deepEqual(f.state.calls, ['list-devices', 'list-devices'])
+  await closed()
+})
+
+test('iPhone 自然语言先导航再观察，同一连接完成定位、点击、复核和监测', streaming, async t => {
+  const f = await iphone(t)
+  let ticks = 0
+  const url = await feed(t, 'mpjpeg', () => f.state.ready ? Number(++ticks < 8) : Number(f.state.taps > 0))
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  const replies = [watchPlan, { state: 'navigate', target: '示例助手' },
+    { action: 'tap', ref: 1 }, { action: 'done', ref: 1 }, located]
+  f.state.reply = messages => {
+    if (!replies.length) return observeReply(messages[1].content, 'normal')
+    const reply = replies.shift()
+    if (reply === located) f.state.ready = true
+    return reply
+  }
+  const out = await f.call('ask', streamingGoal, '--device', f.device, '--app', app,
+    '--allow-ui', '--allow-actions', '--allow-screen')
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.status, 'pass')
+  assert.equal(report.argentRelease, 'released')
+  assert.equal(f.state.taps, 1)
+  assert.equal(f.state.calls.filter(c => c === 'launch-app').length, 1)
+  assert.ok(!f.state.calls.includes('screenshot'))
+  assert.equal(report.summary.changedFrames, 1)
+  await closed()
+})
+
+test('iPhone 固定用例 --live 用同一视频源复核并采集点击后的画面', streaming, async t => {
+  const f = await iphone(t)
+  const url = await feed(t, 'mpjpeg', () => Number(f.state.taps > 0))
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  const out = await f.call('run', '--device', f.device, '--case', f.path, '--live')
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.steps[0].source, 'video-stream')
+  assert.equal(report.steps[0].process.status, 'pass')
+  assert.equal(report.argentRelease, 'released')
+  assert.equal(f.state.taps, 1)
+  assert.equal(f.state.calls.includes('screenshot'), false)
+  await closed()
+})
+
+test('iPhone 静止时仅有首帧，完整观察、不补帧、不判定流畅', streaming, async t => {
+  const f = await iphone(t)
+  let ticks = 0
+  const url = await feed(t, 'mpjpeg', () => ++ticks === 1 ? 0 : undefined)
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  f.state.reply = async () => {
+    if (f.state.prompts.length === 1) return watchPlan
+    await wait(1150)
+    return located
+  }
+  const start = Date.now()
+  const out = await askExit(f, 2, 'ask', streamingGoal, '--device', f.device, '--allow-screen')
+  assert.ok(Date.now() - start >= 3150)
+  assert.equal(out.reason, 'no_observed_activity')
+  const report = JSON.parse(await readFile(out.file))
+  assert.equal(report.stream.onChange, true)
+  assert.equal(report.stream.frames, 1)
+  assert.equal(report.summary.frames, 1)
+  assert.equal(f.state.prompts.length, 2)
+  await closed()
+})
+
+test('iPhone 采集中断立刻关闭工具，连接丢失不能当作静止', streaming, async t => {
+  const f = await iphone(t)
+  let ticks = 0
+  const url = await feed(t, 'mpjpeg', () => ++ticks < 6 ? 0 : null)
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  const out = await observeResult(f, 3, '--live', '--allow-screen')
+  assert.equal(out.reason, 'stream_disconnected')
+  await closed()
+})
+
+test('iPhone 收到停止请求后关闭 USB 采集进程', streaming, async t => {
+  const f = await iphone(t)
+  const url = await feed(t, 'mpjpeg', () => 0)
+  const closed = await captureHelper(f, { event: 'ready', device: "Test's iPhone", port: Number(new URL(url).port) })
+  const child = spawn(binary, ['observe', '--task', '观察列表', '--live', '--device', f.device, '--allow-screen'],
+    { env: f.env, timeout: 10000 })
+  const exited = once(child, 'close')
+  const output = []
+  child.stdout.on('data', chunk => output.push(chunk))
+  for await (const line of createInterface({ input: child.stderr })) {
+    if (line.startsWith('Observing ')) {
+      child.kill('SIGTERM')
+      break
+    }
+  }
+  assert.equal((await exited)[0], 4)
+  const result = f.track(JSON.parse(Buffer.concat(output)))
+  assert.equal(result.reason, 'stop_requested')
+  await closed()
+})
+
+test('iPhone 同名或采集设备不符时不读帧，完整传递相机权限错误', async t => {
+  const f = await iphone(t)
+  const observe = () => observeResult(f, 3, '--device', f.device, '--live', '--allow-screen')
+  f.state.devices.push({ ...f.state.devices[0], udid: randomUUID() })
+  assert.equal((await observe()).reason, 'ambiguous_ios_screen')
+  f.state.devices.pop()
+  let closed = await captureHelper(f, { event: 'ready', port: 9100, device: 'Other' })
+  assert.equal((await observe()).reason, 'wrong_stream_device')
+  await closed()
+  closed = await captureHelper(f, { event: 'error', code: 'camera_permission_denied' })
+  assert.equal((await observe()).reason, 'ios_camera_permission_denied')
+  assert.equal(f.state.prompts.length, 0)
+  await closed()
+})
 
 test('H.264 流在点击回执等待期间持续采集，保留关键帧和局部证据', streaming, async t => {
   const { call, state, device, path } = await fixture(t)
@@ -665,7 +1044,8 @@ test('一句话先导航再重新定位，未确认目标不进入观察', strea
   assert.equal(out.reason, 'observation_target_not_found')
   assert.equal(state.taps, 1)
   assert.equal(replies.length, 0)
-  assert.equal(JSON.parse(await readFile(out.file)).released, true)
+  assert.equal(JSON.parse(await readFile(out.file)).argentRelease, 'released')
+  assert.equal(state.owner, undefined)
 })
 
 test('一句话观察过程中追问回看，回放有独立的时间范围和判断', streaming, async t => {

@@ -90,6 +90,9 @@ impl Driver {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true);
+        // 终端中断由 Rust 处理，桥接进程收到 EOF 后仍需释放设备。
+        #[cfg(unix)]
+        cmd.process_group(0);
         if let Some(p) = panel {
             cmd.arg(p).arg(dir);
         }
@@ -172,21 +175,33 @@ impl Driver {
         }
         Ok(Arc::new(decode(&self.capture().await?)?))
     }
-    pub async fn close(&mut self) -> Result<()> {
-        if let Some(child) = &mut self.child {
-            let mut wire = self.wire.lock().await;
-            wire.output.shutdown().await?;
-            ensure!(
-                timeout(Duration::from_secs(32), async {
-                    while wire.input.next_line().await?.is_some() {}
-                    child.wait().await
-                })
-                .await??
-                .success(),
-                "driver_shutdown_failed"
-            );
+    pub async fn close(&mut self) -> Result<Option<String>> {
+        let Some(child) = &mut self.child else {
+            return Ok(None);
+        };
+        let mut wire = self.wire.lock().await;
+        wire.output.shutdown().await?;
+        // 取消任务时可能还有未消费的响应，只有最后一行是 Argent 的清理结果。
+        let last = timeout(Duration::from_secs(38), async {
+            let mut last = None;
+            while let Some(line) = wire.input.next_line().await? {
+                last = Some(line);
+            }
+            ensure!(child.wait().await?.success(), "driver_shutdown_failed");
+            Ok::<_, anyhow::Error>(last)
+        })
+        .await
+        .context("driver_shutdown_timeout")??;
+        if self.batch {
+            return Ok(None);
         }
-        Ok(())
+        let cleanup: Value = serde_json::from_str(&last.context("argent_release_unconfirmed")?)
+            .context("argent_release_unconfirmed")?;
+        match text(&cleanup, "argentRelease") {
+            status @ ("released" | "not_held" | "not_used") => Ok(Some(status.into())),
+            "failed" => bail!("{}", text(&cleanup, "cleanupError")),
+            _ => bail!("argent_release_unconfirmed"),
+        }
     }
     pub async fn nodes(&mut self, app: &str) -> Result<Vec<Node>> {
         let mut tree = self.call("tree", Value::Null).await?;

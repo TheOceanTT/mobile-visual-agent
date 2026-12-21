@@ -33,20 +33,15 @@ Expect `{"steps":3,"valid":true}`. This confirms that the runner can parse the t
 
 Open Simulator on your Mac and start an iPhone simulator set to Simplified Chinese. Open **Settings** at the top level with **通用** (General) visible. Choose **one** of the following connections.
 
-**Regular terminal with Argent.** The npm install above includes the Argent client. List devices and copy the `udid` of the running iOS simulator. If it is missing, check the [Argent prerequisites](https://docs.swmansion.com/argent/docs/fundamentals/installation/).
+**Regular terminal with Argent.** Foreground commands select the only available device. If several match, enter a number or press `q` to cancel. Define this helper for the examples below.
 
 ```sh
-./node_modules/.bin/argent run list-devices --json
-```
-
-Replace the placeholder with that UDID. The shell function below sends the rest of this guide's device commands to that simulator.
-
-```sh
-DEVICE='replace-with-your-simulator-udid'
 mva_run() {
-  "$MVA" run --device "$DEVICE" "$@"
+  "$MVA" run "$@"
 }
 ```
+
+For scripts, pin the device with `--device` or `export DEVICE=device-id`. The flag takes priority. Run `./node_modules/.bin/argent run list-devices --json` only if you need an ID. Background submissions, Argent replay, panel sessions and actions paired with a separate feed require a pinned device.
 
 <details>
 <summary><strong>Using the T3 Device panel?</strong> Use this definition instead</summary>
@@ -98,9 +93,9 @@ export MVA_ALLOW_SCREEN=1
 
 Alternatively, run `"$MVA"` and type your goal. The model receives the goal first and selects a one-off task or continuous observation, platform and duration. You can specify 2 to 300 seconds in your sentence. Trigger the reply manually after the start message. While watching, type “Did it just jump?” in the same terminal. Follow-ups inspect up to 6 images sampled from the last 5 seconds. They cannot control the phone. A discrepancy between a clean main run and an anomalous replay prompts review.
 
-- **Device**  The runner selects one available iOS simulator or Android device. If several match, specify the platform in the goal or set `DEVICE`. The default source is a local Argent preview. Alternatively set `MVA_STREAM_URL` alone for read-only streaming without device or app selection.
+- **Device**  The runner discovers [USB iPhones](#physical-iphone), iOS simulators and Android devices. Say “Watch the reply on my physical iPhone” or “Open details on the iOS simulator” to narrow the list. Run `unset DEVICE` to clear a previous selection. Use `MVA_STREAM_URL` alone for a read-only feed.
 - **Images**  `MVA_ALLOW_SCREEN=1` permits sending the full screen to locate the target, followed by crops during observation. The region stays fixed. Switching apps can expose other content. Use [manual regions](#continuous-observation) to restrict the first upload. Set `MVA_EVIDENCE=1` to save selected images and inspect them in the report. Images are not saved by default.
-- **Actions**  Taps are disabled by default. Set both `MVA_ALLOW_UI=1` and `MVA_ALLOW_ACTIONS=1` to share filtered controls and allow in-app navigation. Try “Open details and read the status”. When observation needs navigation, the runner checks the destination again. It does not search for or launch other apps. Set `APP` to verify the foreground package. Use non-sensitive test data.
+- **Actions**  Taps are disabled by default. Set both `MVA_ALLOW_UI=1` and `MVA_ALLOW_ACTIONS=1` to share filtered controls and allow in-app navigation. Try “Open details and read the status”. When observation needs navigation, the runner checks the destination again. Physical iPhone actions foreground the app specified by `APP`. On other devices, set `APP` to verify the foreground package. Use non-sensitive test data.
 - **Output**  By default the CLI prints a Chinese answer and the HTML report path. Scripts can use `"$MVA" ask --json "your goal"`. Use `ask --allow-screen`, `--allow-ui`, `--allow-actions` and `--evidence` for one-off permissions. Environment grants remain in effect until unset.
 
 ## Natural-language tasks
@@ -135,11 +130,11 @@ While the AI decides, the runner samples tappable regions. It refuses an outdate
 Open the target screen, install FFmpeg and configure `VISION_URL`, `VISION_MODEL` and any required `VISION_TOKEN` as described under [Natural-language tasks](#natural-language-tasks). Use a Chat Completions endpoint that accepts multiple PNGs per request. The observer does not launch apps, read the UI tree or touch the device. When the terminal prints `Observing`, trigger a long reply on your phone.
 
 ```sh
-"$MVA" observe --device "$DEVICE" --live --seconds 30 --allow-screen \
+"$MVA" observe --live --seconds 30 --allow-screen \
   --task 'Check whether the reply streams continuously, stays at the bottom and avoids sudden backward jumps'
 ```
 
-- For an existing local feed, replace `--device "$DEVICE" --live` with `--stream-url http://127.0.0.1:9100/` or a loopback TCP address serving raw H.264. This path only needs the Rust binary and FFmpeg. It cannot verify the device or app behind that feed.
+- For an existing local feed, replace `--live` with `--stream-url http://127.0.0.1:9100/` or a loopback TCP address serving raw H.264. This path only needs the Rust binary and FFmpeg. It cannot verify the device or app behind that feed.
 - `--allow-screen` permits sending the task, motion data and selected frames to the configured endpoint. This includes the entire screen by default, even if you switch apps. Add `--region 0,0.12,1,0.72` to limit analysis and uploads to normalized left, top, width and height. Adjust it to the message list, excluding the header and composer. Only `--evidence` saves the selected PNGs beside the report.
 - Observe for 2 to 300 seconds, default 30. The first request starts after about 1 second. Changing screens normally trigger a request every 2 seconds, or as early as 1 second for motion events. Each request contains up to 6 frames and 16 motion summaries. While one request runs, local analysis continues and merges changes into the next window. After capture ends, the current and final requests may still need to finish. Each request has a 45-second timeout.
 - The CLI lists time ranges and model findings such as `stall`, `detached`, `jump` and `flicker` in `summary.findings`. Each window reports its strongest finding. In the JSON at `file`, match frame numbers in `windows[].result` to `samples` and any saved images.
@@ -175,10 +170,10 @@ Run these from the project root. The first command validates all rows offline. T
 ```sh
 ./target/release/mobile-visual-agent test examples/suite.xlsx --check
 ./target/release/mobile-visual-agent test examples/suite.xlsx \
-  --device "$DEVICE" --app com.apple.Preferences --evidence
+  --app com.apple.Preferences --evidence
 ```
 
-- **Device**. The default uses Argent screenshots. Add `--live` for local Argent streaming. T3 users should add `--panel "$PANEL"` and optionally `--stream-url`. Exported `DEVICE` and `APP` can replace the corresponding flags.
+- **Device**. The default uses Argent screenshots. Add `--live` for local Argent streaming. T3 users should add `--device "$DEVICE" --panel "$PANEL"` and optionally `--stream-url`. Exported `DEVICE` and `APP` can replace the corresponding flags.
 - **Goals**. The default parser accepts Chinese commands such as 打开, 点击, 读取, 确认 and 返回. For free-form tasks, [configure a model](#natural-language-tasks), use `--planner model` for both validation and execution, and pass `--allow-ui` at execution. Full screens require `--allow-screen`.
 - **Expectations**. Use a visible label, control ID, `显示关于本机` (About is visible), or `选中:浏览` (Browse is selected). The runtime checks the final controls independently. English headers are `id,task,expect,visual,reset`. Use the first worksheet, UTF-8 CSV or a Markdown table with outer pipes.
 - **Visual checks**. `reversion` checks each tapped region for a return to its earlier appearance. It cannot detect every flicker. `white` flags a frame if at least 98% of pixels have all RGB channels at or above 245. Light pages can trigger false positives. Both checks return `review` for insufficient samples. `no-alert` relies on alerts reported when reading the UI tree. Leave blank or use `none` for no additional check.
@@ -211,7 +206,7 @@ mva_run --live --case examples/settings.ios.json
 mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expect 通用
 ```
 
-`--live` discovers the Argent preview stream by device ID. With a T3 panel or a separate video source, use [`--stream-url`](REFERENCE.md#capture-and-video) for MJPEG or H.264 from the same device. Omitting both flags keeps screenshot mode. A lost stream stops new actions and reports an error.
+`--live` reads USB frames on iPhone and discovers the Argent preview on simulators and Android. With a T3 panel or a separate video source, use [`--stream-url`](REFERENCE.md#capture-and-video) for MJPEG or H.264 from the same device. Omitting both flags keeps screenshot mode. A lost stream stops new actions and reports an error.
 
 The runtime continuously decodes frames and keeps the latest eight. While a decision is pending it checks each candidate region on every frame. A one-frame change invalidates the affected tap even if the region recovers. The model receives authorized inputs once per decision. Watched taps can capture transitions before the device acknowledges the action.
 
@@ -251,12 +246,17 @@ Keep secrets in environment variables. UI labels, readings, crops and screenshot
 
 | Symptom | First check |
 | --- | --- |
-| `mva_run` or another command is missing | Return to the repository root and define `MVA`, `DEVICE` and the step 2 function again in this shell. New terminals do not inherit them. |
+| `mva_run` or another command is missing | Return to the repository root and define `MVA` and the step 2 function again in this shell. New terminals do not inherit them. |
+| `ambiguous_device` | Multiple devices match. Non-interactive runs, `ask --json` and host planning do not prompt. Specify `--device` or `DEVICE`. |
+| `device_busy` | A local run holds the device lock. Check background jobs and their reports. |
+| `DEVICE_IN_USE` | Another Argent session holds the device. Release it from that session or select a different device. |
 | `device_unavailable` or `wrong_device` | Check the running simulator's UDID. The panel path and device ID must come from the same session. |
 | Probe passes but the runner returns `unsupported_device` | Check for `capabilities.automation: true` in the probe report. Discovery alone does not guarantee automation. |
 | `wrong_foreground` or `target_not_found` | Check the app, starting page and language. On a trusted terminal, run `mva_run --mode inspect --app com.apple.Preferences --labels` to see actual labels. |
 | `unsupported_local_command` | Spell out each step in the local grammar. Use `host` or `model` for a goal without a route. |
 | `stale_target` or an `unknown` receipt | Check the device before trying again. A stale target changed. An unknown tap may already have taken effect. |
+
+The CLI releases the selected device using the original session on exit. In `report.json`, `localLockReleased` tracks local lock removal. The `argentRelease` field is `released`, `not_held` (no claim for this session), `not_used` (no claim-taking tool called) or `failed`. A cleanup failure sets `released` to `false`. Check `cleanupError` alongside the task’s `reason`.
 
 ## Device support
 
@@ -264,9 +264,31 @@ Keep secrets in environment variables. UI labels, readings, crops and screenshot
 | --- | --- |
 | iOS simulator | The Rust release passed both bundled scenarios and the local version-reading task on an iPhone 17 Pro simulator with iOS 26.5 in Simplified Chinese via the T3 Device panel. |
 | Android | The Argent driver accepts an Android serial for automation. Device execution is unverified. |
-| Physical iOS devices and HarmonyOS | The default driver can probe devices listed by Argent. Its task and scenario execution is disabled for these targets. |
+| Physical iPhone | USB streaming, inspection, natural-language actions, scenarios and suites are implemented. Verified discovery, numbered selection and probing with a USB iPhone. Streaming and actions passed loopback tests only. |
+| HarmonyOS | Probe only. Tasks and scenarios are disabled. |
 
-The [verification notes](../VERIFICATION.md) distinguish simulator runs from loopback tests of the SDK, host and model protocols. Physical devices, direct Argent device runs, live remote inference, cloud devices and other locales remain unverified.
+### Physical iPhone
+
+Connect by USB, unlock the iPhone and trust the Mac. Install Xcode and FFmpeg and [configure the model](#one-sentence-tasks). The runner selects a single available device automatically. If prompted, choose the physical iPhone. Wireless connections and iPads are unsupported.
+
+**Read-only observation**  Open the chat manually with `APP`, `MVA_STREAM_URL` and action grants unset. The first run builds Argent’s bundled capture helper if needed. macOS may request camera permission. The command below allows a full-screen image for localization and then region crops to be sent to the configured model. Trigger the reply after the start message.
+
+```sh
+"$MVA" ask --allow-screen "Watch for 20 seconds and check whether the reply streams smoothly and stays at the bottom"
+```
+
+**Inspect and operate**  Follow [Argent’s iPhone setup](https://docs.swmansion.com/argent/docs/features/physical-ios-devices/). Sign into Xcode, enable Developer Mode and trust the signed runner when prompted. These commands open or foreground Settings. The second command requires General (通用) to be visible in Simplified Chinese.
+
+```sh
+"$MVA" run --app com.apple.Preferences --mode inspect --labels
+"$MVA" run --app com.apple.Preferences --task "打开通用" --live
+```
+
+For natural-language navigation, pass `--app <bundle-id> --allow-ui --allow-actions`. For suites, use `test ... --app <bundle-id> --live`. Verify selectors with `inspect` first. Argent 0.38.0 supplies a formatted XCTest snapshot. Controls and alert visibility can differ from the simulator.
+
+Capture selects a screen by device name. Rename or disconnect duplicate phones. Static screens may send no frames. Reports keep actual sample gaps and return `review` when evidence is insufficient. Fixed scenarios cannot use `--live` and `--video` together on an iPhone. Continuous observation supports `MVA_VIDEO=1` to record a region from the same feed.
+
+The [verification notes](../VERIFICATION.md) distinguish simulator runs from loopback tests of the SDK, host and model protocols. Physical-device streaming and actions, live remote inference, cloud devices and other locales remain unverified.
 
 ## More guides
 

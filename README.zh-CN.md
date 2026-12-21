@@ -23,7 +23,7 @@ MVA=./target/release/mobile-visual-agent
 
 ## 直接说目标
 
-[配置模型和画面授权](docs/GUIDE.zh-CN.md#一句话启动)后，打开待测应用，运行下面这句。观察中还可以直接输入「刚才好像跳了一下，帮我回看一下」。
+[配置模型和画面授权](docs/GUIDE.zh-CN.md#一句话启动)后，打开待测应用。USB 连接的 iPhone、iOS 模拟器和 Android 设备均可自动发现。观察中还可以直接输入「刚才好像跳了一下，帮我回看一下」。
 
 ```sh
 "$MVA" "帮我看看流式输出是否流畅，是否持续居底"
@@ -35,16 +35,14 @@ MVA=./target/release/mobile-visual-agent
 
 每行一条用例，必填 **用例编号、测试目标、预期结果**。[视觉检查和恢复步骤](docs/GUIDE.zh-CN.md#运行测试集)可选。
 
-示例从简体中文 iOS 模拟器的「设置」首页开始。确认「通用」可见，再用第一条命令查找 UDID。
+在简体中文 iOS 模拟器上打开「设置」，确认能看到「通用」。多台设备时按编号选择模拟器。
 
 ```sh
-./node_modules/.bin/argent run list-devices --json
-DEVICE='替换为模拟器的 UDID'
-"$MVA" test examples/suite.xlsx --device "$DEVICE" --app com.apple.Preferences --evidence
+"$MVA" test examples/suite.xlsx --app com.apple.Preferences --evidence
 ```
 
 打开终端输出的 `html` 路径查看报告。默认使用截图，安装 FFmpeg 后可加 [`--live`](docs/REFERENCE.zh-CN.md#取帧与录像) 接入实时流。
 
-[持续观察流式输出](docs/GUIDE.zh-CN.md#持续观察) · [自然语言操作](docs/GUIDE.zh-CN.md#自然语言任务) · [接入自己的应用](docs/REFERENCE.zh-CN.md#接入自己的应用) · [设备支持](docs/GUIDE.zh-CN.md#设备支持) · [排障](docs/GUIDE.zh-CN.md#常见问题) · [验收记录](VERIFICATION.md)
+[iPhone 真机](docs/GUIDE.zh-CN.md#iphone-真机) · [持续观察流式输出](docs/GUIDE.zh-CN.md#持续观察) · [自然语言操作](docs/GUIDE.zh-CN.md#自然语言任务) · [接入自己的应用](docs/REFERENCE.zh-CN.md#接入自己的应用) · [设备支持](docs/GUIDE.zh-CN.md#设备支持) · [排障](docs/GUIDE.zh-CN.md#常见问题) · [验收记录](VERIFICATION.md)
 
 [MIT + NO CLAUDE](LICENSE) · [第三方依赖](THIRD_PARTY.md)

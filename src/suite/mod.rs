@@ -80,10 +80,7 @@ pub async fn start(args: Args) -> Result<u8> {
         .filter(|s| !s.is_empty())
         .context("app_required")?;
     let opts = Options {
-        device: args
-            .device
-            .or_else(|| env::var("DEVICE").ok())
-            .context("device_required")?,
+        device: args.device,
         app: Some(app),
         panel: args.panel,
         live: args.live,

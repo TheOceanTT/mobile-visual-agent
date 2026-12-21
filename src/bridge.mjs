@@ -3,7 +3,8 @@ import { pathToFileURL } from 'node:url'
 import { argent, panel } from './drivers.mjs'
 
 const encode = bytes => bytes.toString('base64')
-const safeError = e => /^[a-zA-Z0-9_-]{1,80}$/.test(e.message) ? e.message : 'driver_error'
+const safeError = e => [e?.code, e?.message].find(value =>
+  typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value)) ?? 'driver_error'
 
 export async function serve(input, output, options, finish) {
   const { driver, decide, plan, checkStop } = options
@@ -14,7 +15,7 @@ export async function serve(input, output, options, finish) {
   let pending
   let recording = false
   const commands = {
-    discover: platform => driver.discover(platform, signal),
+    candidates: query => driver.candidates(query, signal),
     foreground: () => driver.foreground(signal),
     probe: () => driver.probe(signal),
     streamUrl: () => driver.streamUrl(signal),
@@ -66,5 +67,18 @@ export async function serve(input, output, options, finish) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [, , device, binary, dir] = process.argv
   const driver = binary ? panel(binary, dir, device) : argent(device)
-  await serve(process.stdin, process.stdout, { driver })
+  try {
+    await serve(process.stdin, process.stdout, { driver })
+  } finally {
+    if (!binary) {
+      // 先停止录制，再用原会话释放设备。任务的 signal 此时已取消。
+      let cleanup
+      try {
+        cleanup = { argentRelease: await driver.release(AbortSignal.timeout(5000)) }
+      } catch (e) {
+        cleanup = { argentRelease: 'failed', cleanupError: safeError(e) }
+      }
+      process.stdout.write(JSON.stringify(cleanup) + '\n')
+    }
+  }
 }

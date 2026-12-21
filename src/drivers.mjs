@@ -1,3 +1,4 @@
+import { isPhone, phoneAvailability, phoneTree, startPhoneStream } from './iphone.mjs'
 import { runnerBurst } from './frames.mjs'
 import { execFile } from 'node:child_process'
 import { readFile, unlink } from 'node:fs/promises'
@@ -45,8 +46,16 @@ async function previewUrl(device, signal) {
 }
 
 export function argent(device, client = createArgentClient()) {
+  let needsRelease = false
+  let phone, stream, availability
+  async function describePhone(signal) {
+    if (availability.automationError) throw Error(availability.automationError)
+    return phoneTree(await tool('describe', signal, { raw: true }))
+  }
   async function tool(name, signal, args = {}) {
     signal.throwIfAborted()
+    // 请求取消或失败时，服务端可能已经取得设备锁。
+    needsRelease = true
     const result = await client.callTool(name, { udid: device, ...args }, { signal })
     if (result.failure || result.data == null) throw Error('argent_' + name + '_failed')
     return result.data
@@ -56,42 +65,110 @@ export function argent(device, client = createArgentClient()) {
     if (failure || !Array.isArray(data?.devices)) throw Error('device_list_failed')
     return data.devices
   }
+  async function candidates({ platform, live, automation }, signal) {
+    const listed = await devices(signal)
+    const ready = []
+    let reason
+    for (const d of listed) {
+      const phone = isPhone(d)
+      const simulator = d.platform === 'ios' && d.kind === 'simulator' && d.state === 'Booted'
+      const android = d.platform === 'android' && d.state === 'device'
+      if (!phone && !simulator && !android) continue
+      const targets = [d.platform]
+      if (phone) targets.push('iphone', 'physical')
+      if (simulator) targets.push('ios-simulator')
+      if (android && d.kind === 'device') targets.push('physical')
+      if (platform && !targets.includes(platform)) continue
+      if (d.claim === 'another session') {
+        reason ??= 'DEVICE_IN_USE'
+        continue
+      }
+      if (phone) {
+        const { unavailable, streamError, automationError } = phoneAvailability(d, listed)
+        const blocked = unavailable || (live && streamError) || (automation && automationError)
+        if (blocked) {
+          reason ??= blocked
+          continue
+        }
+      }
+      const id = d.udid ?? d.serial ?? d.id
+      if (typeof id !== 'string' || !id.trim()) throw Error('device_list_failed')
+      const type = phone ? 'iPhone 真机' : simulator ? 'iOS 模拟器'
+        : d.kind === 'emulator' ? 'Android 模拟器' : 'Android 设备'
+      const name = d.name || d.avdName || d.model
+      const label = [type, name, id.slice(-6)].filter(Boolean).join(' · ').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
+      ready.push({ id, label })
+    }
+    if (!ready.length) throw Error(reason ?? 'device_unavailable')
+    return ready
+  }
   return {
-    async discover(platform, signal) {
-      const ready = (await devices(signal)).filter(d =>
-        (!platform || d.platform === platform) && d.claim !== 'another session' &&
-        ((d.platform === 'ios' && d.kind === 'simulator' && d.state === 'Booted') ||
-          (d.platform === 'android' && d.state === 'device')))
-      if (!ready.length) throw Error('device_unavailable')
-      if (ready.length > 1) throw Error('ambiguous_device')
-      return ready[0].udid ?? ready[0].serial ?? ready[0].id
+    async release(signal) {
+      if (stream) {
+        await stream.close()
+        stream = undefined
+      }
+      if (!needsRelease) return 'not_used'
+      const { data, failure } = await client.callTool('release-device', { udid: device }, { signal })
+      if (failure || !Array.isArray(data?.released)) throw Error('argent_release_failed')
+      needsRelease = false
+      return data.released.length ? 'released' : 'not_held'
     },
-    foreground(signal) {
+    candidates,
+    async discover(platform, signal) {
+      const ready = await candidates({ platform, automation: true }, signal)
+      if (ready.length > 1) throw Error('ambiguous_device')
+      return ready[0].id
+    },
+    async foreground(signal) {
+      if (phone) return { bundleId: (await describePhone(signal)).app }
       return tool('foreground-app', signal)
     },
     async probe(signal) {
-      const matches = (await devices(signal)).filter(d => [d.udid, d.serial, d.id].includes(device))
+      const listed = await devices(signal)
+      const matches = listed.filter(d => [d.udid, d.serial, d.id].includes(device))
       if (matches.length !== 1) throw Error('device_unavailable')
-      const { platform, kind, state } = matches[0]
+      const [target] = matches
+      const { platform, kind, state } = target
+      phone = isPhone(target) ? target : undefined
+      if (phone) {
+        availability = phoneAvailability(phone, listed)
+        const { streamError, automationError } = availability
+        return { platform, kind, state, transport: target.transportType,
+          automation: !automationError, automationError, live: !streamError }
+      }
       return { platform, kind, state, automation: platform === 'android' || (platform === 'ios' && kind === 'simulator') }
     },
-    streamUrl(signal) {
+    async streamUrl(signal) {
+      if (phone) {
+        if (availability.streamError) throw Error(availability.streamError)
+        stream ??= await startPhoneStream(phone, signal)
+        return stream.url
+      }
       return previewUrl(device, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
     },
-    open(app, signal) {
-      return tool('launch-app', signal, { bundleId: app })
+    async open(app, signal) {
+      if (phone) {
+        if (availability.automationError) throw Error(availability.automationError)
+        if (!/^[a-zA-Z0-9_][a-zA-Z0-9._-]+$/.test(app)) throw Error('invalid_app')
+      }
+      const result = await tool('launch-app', signal, { bundleId: app })
+      if (phone && (!result.launched || result.bundleId !== app)) throw Error('ios_app_not_registered')
+      return result
     },
     async replay(file, signal) {
       const spec = { project_root: process.cwd(), e2e_test_path: resolve(file) }
       const check = await client.callTool('e2e-check', spec, { signal })
       if (check.failure || check.data.problems.length) throw Error('invalid_replay')
       signal.throwIfAborted()
+      needsRelease = true
       const run = await client.callTool('e2e-execute', { ...spec, device }, { signal })
       if (typeof run.data?.ok !== 'boolean') throw Error('invalid_replay_result')
       return { ok: run.data.ok && !run.failure && !run.data.shutdownFailed,
         shutdownFailed: !!run.data.shutdownFailed, steps: run.data.steps?.length }
     },
     async tree(signal) {
+      if (phone) return describePhone(signal)
       const tree = await tool('ui-tree', signal)
       if (tree.schemaVersion !== 1 || !Array.isArray(tree.roots)) throw Error('unsupported_tree')
       const nodes = []

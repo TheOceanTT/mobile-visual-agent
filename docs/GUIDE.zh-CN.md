@@ -33,20 +33,15 @@ MVA=./target/release/mobile-visual-agent
 
 在 Mac 上打开 Simulator，启动一台简体中文 iPhone 模拟器。打开「设置」首页，确认看得到「通用」。接下来按所用环境 **二选一**。
 
-**普通终端用 Argent。** 安装依赖时已经带上了 Argent 客户端。执行下面的命令，在结果中找到已启动的 iOS 模拟器，复制它的 `udid`。找不到设备时先核对 [Argent 环境要求](https://docs.swmansion.com/argent/docs/fundamentals/installation/)。
+**普通终端用 Argent。** 前台命令自动选择唯一可用设备。多台设备时输入编号，输入 `q` 取消。下面的函数用于本页后续示例。
 
 ```sh
-./node_modules/.bin/argent run list-devices --json
-```
-
-将下方占位符换成刚才的 UDID。`mva_run` 是本页定义的终端函数，后面每次操作都使用这台设备。
-
-```sh
-DEVICE='替换为模拟器的 UDID'
 mva_run() {
-  "$MVA" run --device "$DEVICE" "$@"
+  "$MVA" run "$@"
 }
 ```
+
+脚本可用 `--device` 或 `export DEVICE=设备ID` 固定设备，命令行参数优先。需要 ID 时再执行 `./node_modules/.bin/argent run list-devices --json`。后台提交、Argent 回放、面板绑定和外部流配合设备操作仍需固定设备。
 
 <details>
 <summary><strong>T3 Device 面板用户展开这里</strong>，用下面的定义代替普通终端版本</summary>
@@ -98,9 +93,9 @@ export MVA_ALLOW_SCREEN=1
 
 也可以只运行 `"$MVA"`，在提示后输入目标。任务原文会先发给模型，由模型选择单次操作或持续观察、平台和观察时长。持续观察支持 2 到 300 秒，可直接说「观察 20 秒」。看到「已开始观察」再手动触发回复。观察中可在同一终端继续输入「刚才好像跳了一下，帮我回看一下」。追问只回看最近最多 5 秒的抽样画面，最多选 6 帧，不能回放完整录像或控制设备。主观察未确认而回看发现异常时会提示复核。
 
-- **设备**　自动选择唯一可用的 iOS 模拟器或 Android 设备。多台设备时在目标中说明平台，或设置 `DEVICE`。默认使用本机 Argent 预览。也可单独配置 `MVA_STREAM_URL` 进行只读观察，不能同时指定设备或应用。
+- **设备**　自动发现可用的 [USB iPhone](#iphone-真机)、iOS 模拟器和 Android 设备。可直接说「在 iPhone 真机上观察回复」或「在 iOS 模拟器上打开详情」。设置过 `DEVICE` 时，执行 `unset DEVICE` 恢复自动选择。独立视频源 `MVA_STREAM_URL` 只读，不能同时指定设备或应用。
 - **画面**　`MVA_ALLOW_SCREEN=1` 允许将定位用的整屏发给模型，定位成功后仅发送选区。观察中选区固定，切换应用可能暴露其他内容。要限制首次上传范围，请用[手动选区](#持续观察)。`MVA_EVIDENCE=1` 允许在本地保存入选画面，报告中可放大查看。默认不落盘保存图片。
-- **操作**　默认不点击。另设 `MVA_ALLOW_UI=1` 和 `MVA_ALLOW_ACTIONS=1` 才允许共享过滤后的控件并在当前应用内导航。可以说「打开详情并读取状态」。观察任务若需要先到达指定页面，程序会在导航后重新定位。不会查找或启动其他应用。可设置 `APP` 校验前台包名。不要用真实敏感数据测试。
+- **操作**　默认不点击。另设 `MVA_ALLOW_UI=1` 和 `MVA_ALLOW_ACTIONS=1` 才允许共享过滤后的控件并在当前应用内导航。可以说「打开详情并读取状态」。观察任务若需要先到达指定页面，程序会在导航后重新定位。iPhone 真机操作会前置 `APP` 指定的应用。其他设备可设置 `APP` 校验前台包名。不要用真实敏感数据测试。
 - **输出**　默认输出中文结果和 HTML 报告路径。脚本用 `"$MVA" ask --json "你的目标"`。一次性授权可用 `ask --allow-screen`、`--allow-ui`、`--allow-actions`、`--evidence`，环境变量授权持续到取消为止。
 
 ## 自然语言任务
@@ -135,11 +130,11 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 打开待测页面。安装 FFmpeg，按[自然语言任务](#自然语言任务)设置 `VISION_URL`、`VISION_MODEL` 和所需的 `VISION_TOKEN`。接口要兼容 Chat Completions，支持一轮输入多张 PNG。只观察当前屏幕，不打开应用、不读控件树、不点击。看到终端打印 `Observing` 后，在手机上手动触发一段长回复。
 
 ```sh
-"$MVA" observe --device "$DEVICE" --live --seconds 30 --allow-screen \
+"$MVA" observe --live --seconds 30 --allow-screen \
   --task '检查流式回复是否连续、是否一直跟随最新内容，有没有突然反向跳动'
 ```
 
-- 已有本机视频源时，把 `--device "$DEVICE" --live` 换成 `--stream-url http://127.0.0.1:9100/` 或本机裸 H.264 的 TCP 地址。这条路径只需 Rust 程序和 FFmpeg。视频源由你指定，程序不会校验它属于哪个应用或设备。
+- 已有本机视频源时，把 `--live` 换成 `--stream-url http://127.0.0.1:9100/` 或本机裸 H.264 的 TCP 地址。这条路径只需 Rust 程序和 FFmpeg。视频源由你指定，程序不会校验它属于哪个应用或设备。
 - `--allow-screen` 授权向指定服务发送任务、轨迹和选中的画面。默认整屏，包括切换应用后出现的内容。可加 `--region 0,0.12,1,0.72` 限制分析和上传范围。四个数依次为归一化的左、上、宽、高。请按实际消息列表调整，排除标题栏和输入框。仅加 `--evidence` 才将所选图片保存在报告目录。
 - 观察时间为 2 到 300 秒，默认 30 秒。约 1 秒后首次请求，画面变化时通常每 2 秒一轮，运动异常候选可提前到 1 秒。每轮最多 6 张图和 16 段轨迹。同一时间只发一个请求，等待期间继续分析，将变化合并到下一轮。采集结束后可能还需等待当前和最后一轮推理，每次请求最长 45 秒。
 - 终端的 `summary.findings` 列出模型判定的时间区间和现象，如 `stall` 停顿、`detached` 脱离底部、`jump` 跳动、`flicker` 闪烁。每轮只报最明确的一项。打开 `file` 指向的 JSON，按 `windows[].result` 的帧号查看 `samples` 和已保存的图片。
@@ -175,10 +170,10 @@ mva_run --app com.apple.Preferences --planner model --allow-ui \
 ```sh
 ./target/release/mobile-visual-agent test examples/suite.xlsx --check
 ./target/release/mobile-visual-agent test examples/suite.xlsx \
-  --device "$DEVICE" --app com.apple.Preferences --evidence
+  --app com.apple.Preferences --evidence
 ```
 
-- **接入设备**　默认使用 Argent 截图。加 `--live` 使用本地 Argent 视频流。T3 用户应加 `--panel "$PANEL"`，需要视频时再加 `--stream-url`。也可以导出环境变量 `DEVICE` 和 `APP`，省略同名参数。
+- **接入设备**　默认使用 Argent 截图。加 `--live` 使用本地 Argent 视频流。T3 用户应加 `--device "$DEVICE" --panel "$PANEL"`，需要视频时再加 `--stream-url`。也可以导出环境变量 `DEVICE` 和 `APP`，省略同名参数。
 - **填写目标**　默认识别「打开」「点击」「读取」「确认」「返回」等本地指令。自由描述的任务请先配置[模型](#自然语言任务)，检查和执行时都加 `--planner model`，执行时再加 `--allow-ui`。仅在允许发送整屏时加 `--allow-screen`。
 - **填写预期**　填可见文字、控件 ID、`显示关于本机` 或 `浏览处于选中状态`。运行器在最后一步独立匹配控件。表头也支持 `id,task,expect,visual,reset`。Excel 只读取第一个工作表，CSV 使用 UTF-8，Markdown 每行两端保留竖线。
 - **视觉检查**　`无回退`、`无闪烁`、`无选中态回退` 均检查各次点击后目标区域是否短暂恢复原样，不能识别所有闪烁。`无白屏` 检查整帧至少 98% 像素的 RGB 各通道是否都达到 245，浅色页面可能误报。以上两类检查缺少有效样本会标记 `review`。`无异常弹窗` 依赖读取控件树时驱动报告的弹窗。填 `无` 或留空可关闭额外视觉检查。
@@ -211,7 +206,7 @@ mva_run --live --case examples/settings.ios.json
 mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expect 通用
 ```
 
-`--live` 按设备 ID 查找 Argent 预览流。使用 T3 面板或已有独立视频通道时，改用 [`--stream-url`](REFERENCE.zh-CN.md#取帧与录像) 接入同一设备的 MJPEG 或 H.264。省略两个参数时沿用截图。指定流后，断流会报错并停止派发新动作。
+`--live` 在 iPhone 真机上读取 USB 画面，在模拟器和 Android 上按设备 ID 查找 Argent 预览流。使用 T3 面板或已有独立视频通道时，改用 [`--stream-url`](REFERENCE.zh-CN.md#取帧与录像) 接入同一设备的 MJPEG 或 H.264。省略两个参数时沿用截图。指定流后，断流会报错并停止派发新动作。
 
 运行器持续解码，在本地保留最近 8 帧。推理期间逐帧检查候选控件，目标即使只闪变一帧又恢复，也会拒绝旧点击。模型按决策轮次接收已授权的信息。点击发出后，观察任务可以在设备回执到达前记录画面变化。
 
@@ -251,12 +246,17 @@ mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expe
 
 | 现象 | 先做什么 |
 | --- | --- |
-| 找不到 `mva_run` 或提示命令不存在 | 回到仓库根目录，在当前终端重新设置 `MVA`、`DEVICE` 和第 2 步的函数。新终端不会继承它们。 |
+| 找不到 `mva_run` 或提示命令不存在 | 回到仓库根目录，在当前终端重新设置 `MVA` 和第 2 步的函数。新终端不会继承它们。 |
+| `ambiguous_device` | 多台设备匹配。非交互模式、`ask --json` 和宿主规划模式不会等待选择，请指定 `--device` 或 `DEVICE`。 |
+| `device_busy` | 本地运行器已锁定该设备。先检查后台任务和对应的运行报告。 |
+| `DEVICE_IN_USE` | 其他 Argent 会话仍占用设备。请在原会话释放或改用另一台设备。 |
 | `device_unavailable` 或 `wrong_device` | 核对运行中的 UDID。面板路径与设备 ID 必须来自同一次绑定。 |
 | 探测成功却提示 `unsupported_device` | 打开探测报告，确认 `capabilities.automation` 为 `true`。能枚举到设备并不代表能执行任务。 |
 | `wrong_foreground` 或 `target_not_found` | 确认应用、页面起点和语言。可在可信终端执行 `mva_run --mode inspect --app com.apple.Preferences --labels` 查看实际名称。 |
 | `unsupported_local_command` | 本地模式需要写明操作顺序。只有目标描述时，请改用 `host` 或 `model`。 |
 | `stale_target` 或回执为 `unknown` | 先看设备当前状态。前者表示目标已变化，后者表示动作可能已经执行。不要直接重复点击。 |
+
+CLI 退出时会用原会话释放指定设备。`report.json` 中的 `localLockReleased` 表示本地锁已删除。`argentRelease` 分别记录已释放（`released`）、本会话未持锁（`not_held`）、未调用占用设备的工具（`not_used`）或清理失败（`failed`）。清理失败时 `released` 为 `false`，请查看 `cleanupError` 和任务的 `reason`。
 
 ## 设备支持
 
@@ -264,9 +264,31 @@ mva_run --live --app com.apple.Preferences --task '打开通用，返回' --expe
 | --- | --- |
 | iOS 模拟器 | Rust Release 版在 iPhone 17 Pro 模拟器、iOS 26.5 简体中文环境下，通过 T3 Device 面板跑通了「设置」「文件」用例和本地中文读取系统版本任务。 |
 | Android | Argent 驱动已接入自动化操作，设备标识填 Android serial。尚未连接设备实测。 |
-| iOS 真机与鸿蒙 | 默认驱动可以探测 Argent 列出的设备，暂未开放自然语言任务和固定用例执行。 |
+| iPhone 真机 | 已接入 USB 取流、控件检查、自然语言操作、固定用例和测试集。已在 USB 真机上验证自动发现、按编号选择和探测。取流与操作仅通过回环测试。 |
+| 鸿蒙 | 可探测，暂未开放自然语言任务和固定用例执行。 |
 
-[验证记录](../VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机、Argent 直连设备、真实远程模型推理、云设备和其他系统语言尚未实测。
+### iPhone 真机
+
+用 USB 连接 Mac，解锁手机并信任电脑。安装 Xcode、FFmpeg，按[一句话启动](#一句话启动)配置模型。只有一台可用设备时会直接连接。多台设备时选择「iPhone 真机」。暂不支持 iPad 和无线连接。
+
+**只读观察**　手动打开目标聊天页，确保没有设置 `APP`、`MVA_STREAM_URL` 或操作授权。首次使用会按需编译 Argent 自带的采集工具，macOS 可能要求授予相机权限。下例允许向已配置的模型发送整屏定位图及后续选区。看到「已开始观察」后再触发回复。
+
+```sh
+"$MVA" ask --allow-screen "观察 20 秒，检查流式回复是否流畅、是否持续居底"
+```
+
+**读取和操作控件**　按 [Argent 真机指南](https://docs.swmansion.com/argent/docs/features/physical-ios-devices/) 在 Xcode 登录 Apple ID，开启 iPhone 开发者模式，首次按提示信任签名的 Runner。下例会打开或前置设置应用。第二条命令要求当前页可见「通用」。
+
+```sh
+"$MVA" run --app com.apple.Preferences --mode inspect --labels
+"$MVA" run --app com.apple.Preferences --task "打开通用" --live
+```
+
+自然语言导航需要 `--app <bundle-id> --allow-ui --allow-actions`。测试集沿用 `test ... --app <bundle-id> --live`。先用 `inspect` 核对真机控件名和 ID。Argent 0.38.0 的真机接口提供格式化的 XCTest 快照，无法保证与模拟器的控件和弹窗信息完全一致。
+
+取流工具按设备名识别屏幕。同名手机请先重命名或断开其他设备。页面静止时可能没有新帧，运行器保留实际采样间隔，画面不足时给出 `review`。固定用例的 `--live` 和 `--video` 不能同时占用真机采集通道。持续观察可用 `MVA_VIDEO=1` 从同一视频流保存选区录像。
+
+[验证记录](../VERIFICATION.md)区分了模拟器实测和本地回环测试。Argent 客户端、宿主和模型协议已通过本地测试。真机取流和操作、真实远程模型推理、云设备和其他系统语言尚未实测。
 
 ## 继续使用
 

@@ -1,4 +1,5 @@
 mod ask;
+mod device;
 mod driver;
 mod live;
 mod matrix;
@@ -74,8 +75,10 @@ struct Options {
     suite: Option<suite::Suite>,
     #[arg(skip)]
     observation: Option<observe::Settings>,
+    #[arg(skip)]
+    platform: Option<device::Platform>,
     #[arg(long)]
-    device: String,
+    device: Option<String>,
     #[arg(long)]
     panel: Option<PathBuf>,
     #[arg(long, conflicts_with_all = ["panel", "stream_url"], help = "Discover the selected device's live stream through local Argent")]
@@ -130,6 +133,14 @@ fn begin_step(report: &mut Value) -> &mut Value {
     let steps = report["steps"].as_array_mut().unwrap();
     steps.push(json!({"index":steps.len()+1,"status":"running","monitored":0}));
     steps.last_mut().unwrap()
+}
+// Argent 0.38 首次构建 Runner 最多 15 分钟，启动最多 2 分钟。
+// 采集工具另需编译、签名及等待 macOS 相机授权。
+const IPHONE_RUNNER_START_SECS: u64 = 17 * 60;
+const IPHONE_STREAM_START_SECS: u64 = 6 * 60;
+
+fn is_physical_ios(capabilities: &Value) -> bool {
+    capabilities["platform"] == "ios" && capabilities["kind"] == "device"
 }
 fn reason(e: &anyhow::Error) -> String {
     let s = e.to_string();
@@ -236,7 +247,6 @@ async fn library() -> Result<u8> {
 
 impl Options {
     fn validate(&mut self, background: bool) -> Result<Option<Scenario>> {
-        ensure!(!self.device.is_empty(), "invalid_run");
         if self.observation.is_some() {
             return Ok(None);
         }
@@ -314,8 +324,22 @@ impl Options {
         dir: &Path,
         report: &mut Value,
     ) -> Result<Option<Vec<Value>>> {
-        report["capabilities"] = d.call("probe", Value::Null).await?;
-        d.progress(report)?;
+        let phone = is_physical_ios(&report["capabilities"]);
+        if phone && !matches!(self.mode.as_str(), "probe" | "replay") {
+            if let Some(code) = report["capabilities"]["automationError"].as_str() {
+                bail!("{}", code);
+            }
+            let app = self
+                .app
+                .as_deref()
+                .or_else(|| case.map(|s| s.app.as_str()))
+                .context("ios_app_required")?;
+            ensure!(!(self.video && self.live), "ios_capture_conflict");
+            // task 在校验指令后自行打开应用，其余模式在首次读控件前绑定 Runner。
+            if self.task.is_none() {
+                d.call("open", json!(app)).await?;
+            }
+        }
         match self.mode.as_str() {
             "probe" => report["status"] = json!("pass"),
             "inspect" => {
@@ -353,7 +377,7 @@ impl Options {
                     self.stream_url.clone()
                 };
                 if let Some(url) = source {
-                    d.live = Some(live::Live::start(&url).await?);
+                    d.live = Some(live::Live::start(&url, self.live && phone).await?);
                 }
                 if let Some(suite) = &self.suite {
                     suite.execute(self, d, dir, report).await?;
@@ -382,7 +406,7 @@ impl Options {
                         _ => Planner::Local,
                     };
                     report["planner"] = json!(self.planner);
-                    let app = if self.natural {
+                    let app = if self.natural && !phone {
                         ask::foreground(d, self.app.as_deref()).await?
                     } else {
                         self.app.clone().context("task_requires_run_and_app")?
@@ -394,7 +418,7 @@ impl Options {
                         expect: self.expect.as_deref(),
                         planner,
                         screen: self.allow_screen,
-                        open: self.open,
+                        open: self.open || phone,
                     };
                     return Ok(Some(t.run(d, report).await?));
                 }
@@ -443,7 +467,8 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         .transpose()?;
     let id = worker.unwrap_or_else(Uuid::new_v4).to_string();
     let dir = root().join(&id);
-    let hash = visual::hash(opts.device.as_bytes());
+    let device = device::resolve(&opts, background).await?;
+    let hash = visual::hash(device.as_bytes());
     let mut report = json!({
         "id": id, "status": "queued", "mode": opts.mode, "deviceHash": hash,
         "driver": if opts.observation.is_some() && opts.stream_url.is_some() {"stream"} else if opts.panel.is_some() {"panel"} else {"argent"},
@@ -485,24 +510,41 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
         file.write_all(id.as_bytes())?;
         report["status"] = json!("running");
         save(&dir, &report)?;
-        if let Some(settings) = &opts.observation {
-            tokio::select! {
-                biased;
-                stop = stop_requested(&dir) => {
-                    stop?;
-                    bail!("stop_requested")
-                }
-                result = settings.execute(&opts, &dir, &id, &mut report) => result?,
+        let mut driver = if opts.observation.is_some() && opts.stream_url.is_some() {
+            None
+        } else {
+            Some(Driver::launch(&device, opts.panel.as_deref(), &dir, &id)?)
+        };
+        let execute = async {
+            if let Some(d) = &driver {
+                report["capabilities"] = timeout(Duration::from_secs(30), d.call("probe", Value::Null))
+                    .await.context("device_discovery_timeout")??;
+                d.progress(&report)?;
             }
-            return Ok(None);
-        }
-        let mut d = Driver::launch(&opts.device, opts.panel.as_deref(), &dir, &id)?;
+            if let Some(settings) = &opts.observation {
+                settings.execute(&opts, &dir, &id, driver.as_mut(), &mut report).await?;
+                return Ok(None);
+            }
+            let d = driver.as_mut().context("driver_required")?;
+            let mut seconds = opts.suite.as_ref().map_or(120, |s| s.timeout_secs());
+            if is_physical_ios(&report["capabilities"]) {
+                seconds += IPHONE_RUNNER_START_SECS;
+                if opts.live { seconds += IPHONE_STREAM_START_SECS; }
+            }
+            timeout(
+                Duration::from_secs(seconds),
+                opts.execute(d, case.as_ref(), &dir, &mut report),
+            )
+            .await
+            .context("run_timeout")?
+        };
         let outcome = tokio::select! {
             biased;
             stop = stop_requested(&dir) => stop.and_then(|_| Err(anyhow::anyhow!("stop_requested"))),
-            res = timeout(Duration::from_secs(opts.suite.as_ref().map_or(120, |s| s.timeout_secs())), opts.execute(&mut d, case.as_ref(), &dir, &mut report)) => {
-                res.context("run_timeout").and_then(|r| r)
-            }
+            res = execute => res,
+        };
+        let Some(mut d) = driver else {
+            return outcome;
         };
         let stream_status = if let Some(live) = d.live.take() {
             report["stream"] = live.describe();
@@ -511,6 +553,16 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
             Ok(())
         };
         let close = d.close().await;
+        match &close {
+            Ok(Some(status)) => report["argentRelease"] = json!(status),
+            Ok(None) => {}
+            Err(e) => {
+                report["cleanupError"] = json!(reason(e));
+                if report["driver"] == "argent" {
+                    report["argentRelease"] = json!("failed");
+                }
+            }
+        }
         let readings = outcome?;
         close?;
         stream_status?;
@@ -518,7 +570,8 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     }.await;
     if held {
         fs::remove_file(&lock)?;
-        report["released"] = json!(true);
+        report["localLockReleased"] = json!(true);
+        report["released"] = json!(report["cleanupError"].is_null());
     }
     if let Err(e) = &result {
         error(&mut report, e);
@@ -540,6 +593,9 @@ async fn run(mut opts: Options, background: bool) -> Result<u8> {
     }
     if let Some(r) = report.get("reason") {
         out["reason"] = r.clone();
+    }
+    if let Some(e) = report.get("cleanupError") {
+        out["cleanupError"] = e.clone();
     }
     if let Ok(Some(readings)) = result {
         out["readings"] = json!(readings);

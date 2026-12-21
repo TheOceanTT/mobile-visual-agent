@@ -120,7 +120,7 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn new(frame: Arc<Frame>, region: Rect) -> Result<Self> {
+    pub fn new(frame: Arc<Frame>, region: Rect, origin: Instant) -> Result<Self> {
         let signature = Signature::read(&frame.pixels, region)?;
         let sample = Sample {
             seq: frame.seq,
@@ -135,7 +135,7 @@ impl Tracker {
         };
         Ok(Self {
             region,
-            origin: frame.instant,
+            origin,
             last_change: None,
             motion: None,
             signature,
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn track_scroll_reversal_and_resume_across_window_boundaries() {
         let t = Instant::now();
-        let mut tracker = Tracker::new(frame(t, 1, 0, 6), FULL).unwrap();
+        let mut tracker = Tracker::new(frame(t, 1, 0, 6), FULL, t).unwrap();
         tracker.push(frame(t, 2, 40, 2)).unwrap();
         assert_eq!(tracker.last.sample.dy, Some(-4));
         let mut window = Window::new(tracker.last.clone());
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn short_local_flash_is_retained_beside_a_larger_change() {
         let t = Instant::now();
-        let mut tracker = Tracker::new(frame(t, 1, 0, 0), FULL).unwrap();
+        let mut tracker = Tracker::new(frame(t, 1, 0, 0), FULL, t).unwrap();
         let mut window = Window::new(tracker.last.clone());
         for seq in 2..=16 {
             let mut next = frame(t, seq, 40 * seq, 4);
@@ -371,6 +371,7 @@ mod tests {
                 height: 0.1,
                 ..FULL
             },
+            t,
         )
         .unwrap();
         tracker.push(frame(t, 2, 40, 8)).unwrap();

@@ -29,6 +29,7 @@ pub struct Frame {
 }
 #[derive(Default)]
 struct Buffer {
+    on_change: bool,
     frames: VecDeque<Arc<Frame>>,
     key: Option<Arc<Frame>>,
     key_count: u64,
@@ -47,7 +48,10 @@ impl Buffer {
             bail!(e)
         }
         let f = self.frames.back().context("stream_unavailable")?;
-        ensure!(f.instant.elapsed() <= STALL, "stream_stalled");
+        ensure!(
+            self.on_change || f.instant.elapsed() <= STALL,
+            "stream_stalled"
+        );
         Ok(f)
     }
     fn push(&mut self, pixels: RgbaImage) -> Result<Arc<Frame>> {
@@ -162,7 +166,7 @@ pub fn format(url: &str) -> Result<&'static str> {
 }
 
 impl Live {
-    pub async fn start(url: &str) -> Result<Self> {
+    pub async fn start(url: &str, on_change: bool) -> Result<Self> {
         let source = format(url)?;
         // 只消费原始到达帧，不按固定帧率补帧。PAM 每帧携带宽高，可检测旋转。
         let mut child = Command::new("ffmpeg")
@@ -208,20 +212,31 @@ impl Live {
             .spawn()
             .context("stream_decoder_start_failed")?;
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let state = Arc::new(Mutex::new(Buffer::default()));
+        let state = Arc::new(Mutex::new(Buffer {
+            on_change,
+            ..Buffer::default()
+        }));
         let gate = Gate(state.clone());
         let (events, notices) = watch::channel(0u64);
         let task = tokio::spawn(async move {
             let error = loop {
-                let limit = if *events.borrow() == 0 {
-                    Duration::from_secs(6)
+                // USB 真机静止时不一定发送帧。保留首帧超时和断连错误，不合成重复样本。
+                let next = read_frame(&mut reader);
+                let result = if on_change && *events.borrow() != 0 {
+                    next.await
                 } else {
-                    STALL
+                    let limit = if *events.borrow() == 0 {
+                        Duration::from_secs(6)
+                    } else {
+                        STALL
+                    };
+                    let Ok(result) = timeout(limit, next).await else {
+                        break "stream_stalled";
+                    };
+                    result
                 };
-                let image = match timeout(limit, read_frame(&mut reader)).await {
-                    Ok(Ok(img)) => img,
-                    Ok(Err(_)) => break "stream_disconnected",
-                    Err(_) => break "stream_stalled",
+                let Ok(image) = result else {
+                    break "stream_disconnected";
                 };
                 let Ok(frame) = state.lock().unwrap().push(image) else {
                     break "stream_geometry_changed";
@@ -244,6 +259,9 @@ impl Live {
             .context("stream_disconnected")?;
         live.health()?;
         Ok(live)
+    }
+    pub fn on_change(&self) -> bool {
+        self.gate.0.lock().unwrap().on_change
     }
     pub fn health(&self) -> Result<()> {
         self.gate.0.lock().unwrap().latest().map(|_| ())
@@ -276,7 +294,7 @@ impl Live {
             .map(|(seq, ms)| json!({"seq":seq,"ms":ms}))
             .collect();
         json!({
-            "source": self.source, "frames": b.frames.back().map(|f|f.seq),
+            "source": self.source, "onChange": b.on_change, "frames": b.frames.back().map(|f|f.seq),
             "buffered": b.frames.len(), "capacity": CAPACITY,
             "keyframes": b.key_count, "recentKeyframes": keys,
             "latestKeyframe": b.key.as_ref().map(|f|f.seq), "error": b.error
@@ -284,12 +302,14 @@ impl Live {
     }
     pub async fn next(&mut self, arm: Option<Vec<Rect>>) -> Result<Arc<Frame>> {
         self.health()?;
-        // 控件树读取期间积累的旧帧不能当作下一次复核。
-        self.notices.borrow_and_update();
-        self.notices
-            .changed()
-            .await
-            .context("stream_disconnected")?;
+        // 连续流等待下一帧。按变化推送的真机允许读取最新状态，点击前仍须复核应用和控件。
+        if !self.on_change() {
+            self.notices.borrow_and_update();
+            self.notices
+                .changed()
+                .await
+                .context("stream_disconnected")?;
+        }
         let mut state = self.gate.0.lock().unwrap();
         match arm {
             Some(regions) => state.arm(regions),
