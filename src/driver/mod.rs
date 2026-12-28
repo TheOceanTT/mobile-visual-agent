@@ -103,6 +103,7 @@ impl Driver {
         .arg(device)
         .env("ARGENT_SESSION", id)
         .env("ARGENT_ARTIFACTS_DIR", dir.join("artifacts"))
+        .env_remove("GEMINI_API_KEY")
         .env_remove("VISION_TOKEN")
         .env_remove("MOBILE_AGENT_CHILD_ID")
         .stdin(Stdio::piped())

@@ -234,3 +234,156 @@ test('静止设备只有一帧时明确告知无法回看，不向模型发送�
   assert.equal(c.state.prompts.length,0)
   await closed()
 })
+
+test('陪看通过鉴权长连接推送首帧、连续帧与暂停状态，断开不终止任务', streaming, async t => {
+  const c = await companion(t, () => ['run','--app',app,'--task','点击打开'])
+  const endpoint = new URL('/stream',c.url)
+  assert.equal((await fetch(endpoint,{method:'POST'})).status,403)
+  const stream = await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+c.url.hash.slice(1)}})
+  assert.match(stream.headers.get('content-type'),/ndjson/)
+  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  async function next() {
+    while (!buffer.includes('\n')) {
+      const result = await reader.read()
+      assert.equal(result.done,false)
+      buffer += result.value
+    }
+    const i = buffer.indexOf('\n')
+    const data = JSON.parse(buffer.slice(0,i))
+    buffer = buffer.slice(i+1)
+    return data
+  }
+  const first = await next()
+  assert.equal(first.paused,true)
+  assert.equal(PNG.sync.read(Buffer.from(first.image,'base64')).width,64)
+  let frame = await next()
+  assert.ok(frame.seq > first.seq && frame.image)
+  await c.command('resume')
+  while(frame.phase!=='preview') frame = await next()
+  await c.command('pause')
+  while(!frame.paused) frame = await next()
+  assert.equal(c.state.taps,0)
+  await reader.cancel()
+  await c.command('stop')
+  await c.done(4)
+})
+
+test('本地任务临时插话保留已确认步骤，等待明确继续且不重复派发', streaming, async t => {
+  const c = await companion(t, () => ['run','--app',app,'--task','点击打开，确认已打开','--expect','已打开'])
+  await c.command('resume')
+  await c.phase('observing')
+  assert.ok((await c.command('temporary',{text:'确认已打开'})).ok)
+  assert.equal((await c.phase('suspended')).paused,true)
+  assert.equal(c.state.taps,1)
+  await c.command('resume')
+  const report=await c.done(0)
+  assert.equal(report.completedTemporary,1)
+  assert.equal(c.state.taps,1)
+  assert.equal(report.steps.filter(s=>s.action==='assert').length,2)
+  assert.equal(c.state.prompts.length,0)
+})
+
+test('模型临时任务独立规划，迟到的旧点击作废，主任务从新画面继续', streaming, async t => {
+  let main = 0
+  const c = await companion(t, () => ['run','--task','查看直播间','--planner','model','--app',app,'--allow-ui'],
+    state => {
+      state.reply = async messages=>{
+        const { task, history } = JSON.parse(messages[1].content[0].text)
+        if(task==='查看直播间' && ++main===1){
+          await wait(800)
+          return {action:'tap',ref:1}
+        }
+        return {action:history.length?'done':'assert',ref:1}
+      }
+    })
+  await c.command('resume')
+  await c.phase('planning')
+  for(let i=0; i<60 && !main; i++)await wait(20)
+  assert.equal(main,1)
+  assert.ok((await c.command('watch')).error)
+  assert.ok((await c.command('question',{text:'回看'})).error)
+  assert.ok((await c.command('temporary',{text:'先看看有没有入口'})).ok)
+  assert.equal((await c.phase('suspended')).paused,true)
+  const temporary = JSON.parse(c.state.prompts[1][1].content[0].text)
+  assert.equal(temporary.suspendedTask.goal,'查看直播间')
+  await wait(850)
+  assert.equal(c.state.taps,0)
+  await c.command('resume')
+  const report=await c.done(0)
+  assert.equal(report.interventions,1)
+  assert.equal(report.completedTemporary,1)
+  assert.equal(c.state.taps,0)
+  assert.equal(main,3)
+  assert.ok(!JSON.stringify(report).includes('先看看有没有入口'))
+})
+
+test('操作中开启异常送检并回看，暂停期间采集继续且模型无动作权限', streaming, async t => {
+  const c = await companion(t, () => ['run','--task','查看直播间','--planner','model','--app',app,'--allow-ui','--allow-screen'],
+    state => {
+      state.reply = async messages=>{
+        const content=messages[1].content
+        if(JSON.parse(content[0].text).window)return observeReply(content,'flicker')
+        await wait(1400)
+        return {action:'tap',ref:1}
+      }
+    })
+  await c.command('resume')
+  await c.phase('planning')
+  await c.command('pause')
+  assert.ok((await c.command('watch')).ok)
+  await wait(150)
+  c.state.flash=true
+  await wait(180)
+  c.state.flash=false
+  for(let i=0; i<60 && !(await c.command('frame')).event; i++)await wait(30)
+  assert.equal((await c.command('frame')).event.finding,'flicker')
+  assert.ok((await c.command('question',{text:'画面是否闪回'})).ok)
+  for(let i=0; i<60 && !(await c.command('frame')).answer; i++)await wait(30)
+  assert.match((await c.command('frame')).answer,/回看/)
+  assert.equal(c.state.taps,0)
+  await c.command('stop')
+  await c.done(4)
+})
+
+test('主任务收尾等待送检，晚到的闪回结论写入报告并标记复核', streaming, async t => {
+  let release
+  const ready = new Promise(resolve => { release=resolve })
+  const c=await companion(t, () => ['run','--task','检查直播间','--planner','model','--app',app,'--allow-ui','--allow-screen'],
+    state => {
+      state.reply=async messages=>{
+        const content=messages[1].content
+        const context=JSON.parse(content[0].text)
+        if(context.window){
+          release()
+          await wait(800)
+          return observeReply(content,'flicker')
+        }
+        if(!context.history.length)await ready
+        return {action:context.history.length?'done':'assert',ref:1}
+      }
+    })
+  await c.command('resume')
+  await c.phase('planning')
+  assert.ok((await c.command('watch')).ok)
+  await wait(160)
+  c.state.flash=true
+  await wait(170)
+  c.state.flash=false
+  const report=await c.done(2)
+  assert.equal(report.reason,'session_visual_review')
+  assert.equal(report.sessionWindows[0].result.finding,'flicker')
+  assert.equal(c.state.taps,0)
+})
+
+test('等待条件时接受插话，作废未派发动作', streaming, async t => {
+  const c = await companion(t, () => ['run','--task','等待「详情」出现后点击','--app',app])
+  await c.command('resume')
+  await c.phase('locating')
+  await wait(250)
+  assert.ok((await c.command('say',{text:'确认打开'})).ok)
+  const report = await c.done(2)
+  assert.equal(report.reason,'operator_redirect')
+  assert.equal(report.steps[0].conditional,true)
+  assert.equal(c.state.taps,0)
+})

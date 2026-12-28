@@ -5,15 +5,15 @@ import { once } from 'node:events'
 import { run } from './cli.mjs'
 
 // 通过真实的 TCP / HTTP 连接送入编码帧，覆盖 FFmpeg 和 Rust 之间的管道。
-export async function feed(t, codec, sample) {
+export async function feed(t, codec, sample, length = true) {
   const raw = codec === 'h264'
   async function encode(color) {
     const { stdout } = await run('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=' + color + ':size=64x48',
       '-frames:v', '1', '-threads', '1', ...(raw
         ? ['-c:v', 'libx264', '-tune', 'zerolatency', '-g', '1', '-f', 'h264']
         : ['-c:v', 'mjpeg', '-f', 'image2pipe']), 'pipe:1'], { encoding: 'buffer' })
-    return raw ? stdout : Buffer.concat([Buffer.from('--BoundaryString\r\nContent-type: image/jpeg\r\nContent-Length: ' +
-      stdout.length + '\r\n\r\n'), stdout, Buffer.from('\r\n')])
+    return raw ? stdout : Buffer.concat([Buffer.from('--BoundaryString\r\nContent-type: image/jpeg\r\n' +
+      (length ? 'Content-Length: ' + stdout.length + '\r\n' : '') + '\r\n'), stdout, Buffer.from('\r\n')])
   }
   const frames = await Promise.all(['black', 'white'].map(encode))
   let connections = 0

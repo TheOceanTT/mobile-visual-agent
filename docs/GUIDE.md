@@ -80,6 +80,40 @@ The simulator should return to the Settings home screen. The last terminal line 
 - `--expect 通用` independently checks that General is visible at the end. A successful read can still fail this check if navigation ends on the wrong page.
 - `file` points to the report. Open it to inspect the steps or pass the returned `id` to `"$MVA" status "run-id"`.
 
+## Gemini Live
+
+Install FFmpeg and connect a test device. Get a key with [Gemini Live](https://ai.google.dev/gemini-api/docs/live) access from [Google AI Studio](https://aistudio.google.com/apikey). Open a livestream, then run these commands in zsh. The key prompt hides your input.
+
+```zsh
+read -rs 'GEMINI_API_KEY?Gemini API Key: '
+export GEMINI_API_KEY
+"$MVA" live --allow-screen "Watch the livestream for 30 seconds and check for black frames or flicker"
+```
+
+- `live` selects `gemini-live-1` without `VISION_*` settings. The goal, full-screen localization image and subsequent crops go to Google. API charges may apply. `ask` keeps its existing model. The separate `--live` flag selects the device video source only.
+- Observation is read-only by default. Add `--allow-ui --allow-actions` to share filtered labels and action screenshots and permit guarded in-app actions. Existing `MVA_ALLOW_*` permissions also apply. Supply `--app` for physical iPhone actions. Add `--companion` for the viewer. During observation, type a follow-up about the last five seconds.
+- Observation uses one WebSocket, targeting at most one PNG per second. Each decision combines a chronological grid of keyframes with local frame metrics. Rust validates frame references in tool results, sampling gaps and coverage. In the report, `summary.frames` counts local samples and `gemini.videoFrames` counts images sent during observation. Neither measures device rendering FPS.
+
+### Wait for a target
+
+```sh
+# Local planner. Screen data and labels stay on the host.
+"$MVA" run --app "$APP" --live --task '等待「详情」出现后点击，确认商品信息'
+
+# Use authorized test data. Gemini receives screen images and UI labels.
+"$MVA" live '点击「商品」，再点击「详情」，确认商品信息' --app "$APP" --allow-screen --allow-ui --allow-actions
+```
+
+Routing uses a separate connection. Action planning reuses one socket per goal. Gemini can schedule one follow-up and receive up to one full-screen preview per second while waiting. A proactive signal only wakes local checks. Use the literal syntax `点击「label」` (tap) or `长按「label」` (long press) to authorize a conditional action. The target must be unique, actionable and match exactly. Conditions expire after 100–5000 ms, with 5 seconds for local commands. Taking over or switching tasks discards pending plans.
+
+Combine `"expect":[{"label":"Title"}]` and `"expectAbsent":[{"label":"Menu"}]` to verify a menu closes on the same page. Step timing reports `dispatchMs` from step start, including any human preview time. Both `ackMs` and `responseMs` start at dispatch and end at the driver receipt and outcome check respectively. These intervals overlap.
+
+To skip full-screen localization, use the read-only command below. It uploads only the middle half of the screen by height. `--evidence` saves selected crops with the local report.
+
+```sh
+"$MVA" observe --gemini --live --allow-screen --region 0,0.25,1,0.5 --seconds 30 --task "Check for flicker" --evidence
+```
+
 ## One-sentence tasks
 
 Build the binary and install dependencies as above. Install FFmpeg and choose a Chat Completions endpoint that accepts multiple images. Replace the example URL and model name, and provide `VISION_TOKEN` through the environment if needed.
@@ -136,7 +170,7 @@ Open the target screen, install FFmpeg and configure `VISION_URL`, `VISION_MODEL
 
 - For an existing local feed, replace `--live` with `--stream-url http://127.0.0.1:9100/` or a loopback TCP address serving raw H.264. This path only needs the Rust binary and FFmpeg. It cannot verify the device or app behind that feed.
 - `--allow-screen` permits sending the task, motion data and selected frames to the configured endpoint. This includes the entire screen by default, even if you switch apps. Add `--region 0,0.12,1,0.72` to limit analysis and uploads to normalized left, top, width and height. Adjust it to the message list, excluding the header and composer. Only `--evidence` saves the selected PNGs beside the report.
-- Observe for 2 to 300 seconds, default 30. The first request starts after about 1 second. Changing screens normally trigger a request every 2 seconds, or as early as 1 second for motion events. Each request contains up to 6 frames and 16 motion summaries. While one request runs, local analysis continues and merges changes into the next window. After capture ends, the current and final requests may still need to finish. Each request has a 45-second timeout.
+- Observe for 2 to 300 seconds, default 30. The initial baseline takes about 1 second and normal changes use 2-second windows. Reversions, direction changes, jumps and resumed motion can trigger immediate inference. Repeated automatic requests are spaced by at least 250 ms except for the final window. Each request contains up to 6 frames and 16 motion summaries. While one request runs, local analysis continues and merges changes into the next window. After capture ends, the current and final requests may still need to finish. Each request has a 45-second timeout.
 - The CLI lists time ranges and model findings such as `stall`, `detached`, `jump` and `flicker` in `summary.findings`. Each window reports its strongest finding. In the JSON at `file`, match frame numbers in `windows[].result` to `samples` and any saved images.
 - `dy` estimates vertical displacement, positive downward. `bottomGapPx` measures the distance from the lowest detectable edge to the bottom of the selected region. Both use decoded pixels and can be null. `resumedAfterMs` records a return to visible change after at least 500 ms. These signals cannot establish the actual scroll offset or distinguish rendering stalls from network delays.
 - No confirmed activity, gaps over 250 ms, incomplete event coverage or an uncertain model judgment produce `review`. A reported anomaly takes priority and produces `fail`. A disconnected stream, invalid reply or reference to an unsent frame produces `error`. Sampling and frame selection can still miss brief changes.
@@ -207,11 +241,21 @@ Install FFmpeg and connect Argent. The first example starts on the Simplified Ch
 ./target/release/mobile-visual-agent run --companion --app "$APP" --task '点击设置，确认通用'
 ```
 
-Open the **Companion** link printed in the terminal and click 开始运行. The loopback link contains a temporary control key. Keep it private. The viewer downsizes the latest full screen from the existing frame buffer on demand. Preview alone does not upload or save it.
+For a model-driven session, configure your model endpoint, open a test live room and set `APP` to the package ID. This shares filtered UI controls and screen images with your configured model.
+
+```sh
+./target/release/mobile-visual-agent run --companion --app "$APP" \
+  --planner model --allow-ui --allow-screen --task 'Switch live rooms three times and read each room title'
+```
+
+Open the **Companion** link printed in the terminal and click 开始运行. The loopback link contains a temporary control key. Keep it private. The authenticated viewer pushes previews over one connection, checking for new frames every 33 ms. A slow viewer skips outdated previews independently of analysis. Preview alone does not send images to a model.
 
 - **Watch** the green action target and dashed blue observation region. Actions are previewed for 750 ms before final checks. A changed target turns red even if the original image returns.
 - **Take over** with Space to pause or resume, or Esc to pause. Operate the phone directly. Video and timeouts continue. Actions already sent cannot be recalled. Resume still requires a valid target. Click 结束任务 to cancel. Closing the tab leaves the run active.
-- **Redirect** with a [local Chinese command](TASKS.md) such as 点击通用，确认关于本机. Enter replaces the remaining plan in the same app and discards the old proposal. The new instruction stays local. Successful replacements mark the original run `review / operator_redirect`. Failures are preserved. You can redirect during the final assertion. The session stops accepting commands when it finishes.
+- **Temporary tasks (临时任务)** are available during local and model-planned tasks. Local tasks accept [Chinese commands](TASKS.md). Model tasks accept natural language and include the suspended goal and completed steps as context. After success, click 继续原任务 to re-read the current screen and continue at the next unfinished step. No navigation rollback or app relaunch occurs. One level is supported. Failure or review ends the run.
+- **Replace plan (替换计划)** runs a local command and abandons the original plan. Successful replacements yield `review / operator_redirect`. Fixed cases and host tasks only support this replacement option.
+- **Look back (回看)** pauses a model task with `--allow-screen` and sends the question and up to six sampled full-screen images from the last five seconds. Resume manually after the reply. Avoid switching to private screens during a session.
+- **Event checks (异常送检)** are off by default for model tasks and also require screen permission. When enabled, the observer sends extra full-screen samples for motion events in parallel with planning. Check `sessionWindows` and `replays` in the report. An anomaly changes an otherwise successful task to review. The session ends with the task and shares its timeout.
 - **Observe** with `ask --companion` or `observe --live --companion` under the existing model permissions. Ask about the last five seconds of the selected region. The question and crops go to the configured model. The observation panel allows stopping but cannot dispatch device actions. Follow-ups use buffered frames even while the screen is idle. Fewer than two frames in the last five seconds produces an insufficient-samples notice.
 
 The companion enables live video for `run` and `ask`. An explicit `--stream-url` works where supported. Use foreground sessions only. Background submissions, T3 panels and suites are unsupported. The link expires at the end of the run. Check the terminal and HTML report for results.
@@ -284,7 +328,7 @@ The CLI releases the selected device using the original session on exit. In `rep
 | Target | What has been verified |
 | --- | --- |
 | iOS simulator | The Rust release passed both bundled scenarios and the local version-reading task on an iPhone 17 Pro simulator with iOS 26.5 in Simplified Chinese via the T3 Device panel. |
-| Android | The Argent driver accepts an Android serial for automation. Device execution is unverified. |
+| Android | Verified Argent streaming, a conditional tap, long press, menu dismissal and return on a physical Android device. Use the Android serial. |
 | Physical iPhone | USB streaming, inspection, natural-language actions, scenarios and suites are implemented. Verified discovery, numbered selection and probing with a USB iPhone. Streaming and actions passed loopback tests only. |
 | HarmonyOS | Probe only. Tasks and scenarios are disabled. |
 

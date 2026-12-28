@@ -1,6 +1,6 @@
 {
   "name": "mobile-visual-agent",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": "./index.mjs",

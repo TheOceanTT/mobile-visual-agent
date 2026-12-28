@@ -257,8 +257,18 @@ impl Window {
     }
 
     pub fn ready(&self, last: &Point) -> bool {
+        self.trigger(last).is_some()
+    }
+
+    pub fn trigger(&self, last: &Point) -> Option<&'static str> {
         let elapsed = last.sample.ms - self.first.sample.ms;
-        (!self.events.is_empty() && elapsed >= 1000) || (self.changes > 0 && elapsed >= 2000)
+        if !self.events.is_empty() {
+            Some("event")
+        } else if self.changes > 0 && elapsed >= 2000 {
+            Some("activity")
+        } else {
+            None
+        }
     }
 
     pub fn frames(self, last: Point) -> (Vec<Point>, usize) {

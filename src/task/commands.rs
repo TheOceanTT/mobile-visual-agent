@@ -1,4 +1,4 @@
-use super::{Page, field, key};
+use super::{Condition, Page, field, key};
 use crate::{action::Action, driver::text};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -9,6 +9,24 @@ pub(super) struct Local<'a> {
     action: &'static str,
     label: &'a str,
 }
+impl Local<'_> {
+    pub fn condition(&self, task: &str) -> Result<Option<Condition>> {
+        if self.action != "whenVisible" {
+            return Ok(None);
+        }
+        let action = if self.argument == Some("点击") {
+            "tap"
+        } else {
+            "longPress"
+        };
+        Condition::parse(
+            json!({"label":self.label,"action":action,"timeoutMs":5000}),
+            task,
+        )
+        .map(Some)
+    }
+}
+
 pub fn validate_commands(task: &str) -> Result<()> {
     ensure!(parse(task)?.len() < 16, "step_limit");
     Ok(())
@@ -44,6 +62,22 @@ pub(super) fn parse(task: &str) -> Result<Vec<Local<'_>>> {
                     watch: None,
                 });
             }
+            continue;
+        }
+        if let Some((label, verb)) = clause
+            .strip_prefix("等待「")
+            .and_then(|s| s.split_once("」出现后"))
+        {
+            ensure!(
+                matches!(verb, "点击" | "长按") && !label.is_empty(),
+                "invalid_condition"
+            );
+            steps.push(Local {
+                action: "whenVisible",
+                label,
+                argument: Some(verb),
+                watch: None,
+            });
             continue;
         }
         if let Some(spec) = clause.strip_prefix("观察") {

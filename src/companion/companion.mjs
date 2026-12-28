@@ -1,8 +1,9 @@
 const $ = id => document.getElementById(id)
 const key = location.hash.slice(1)
-const phases = {ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
+const phases = {finished:'正在整理报告',suspended:'临时任务完成',ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
 const actions = {tap:'点击', longPress:'长按', scroll:'滚动', swipe:'滑动', type:'输入文字', observe:'持续观察', read:'读取', assert:'断言', done:'核对终态'}
-let state, seq = 0, busy = false, ended = false
+let state, mode, busy = false, ended = false, decoding = false, latest
+const findings = {normal:'正常', idle:'画面静止', uncertain:'需复核', flicker:'闪烁', stall:'停顿', detached:'脱离底部', jump:'跳动', other:'其他异常'}
 async function request(action, data = {}) {
   const r = await fetch('/control', {method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer '+key},
     body:JSON.stringify({action,...data}), signal:AbortSignal.timeout(4000)})
@@ -34,34 +35,85 @@ function display(s) {
     $('detail').textContent='目标区域发生过变化。旧动作不会派发，可插话改用新指令。'
   }
   if(sent&&s.paused)$('title').textContent='已拦住后续动作'
-  $('toggle').hidden=!s.interactive&&!ready
+  $('toggle').hidden=s.phase==='finished'||!s.interactive&&!ready
   $('toggle').dataset.playing=String(!s.paused)
-  $('toggleLabel').textContent=s.paused?(ready?'开始运行':'继续运行'):'暂停并接管'
-  $('toggle').disabled=$('stop').disabled=busy
-  $('composer').hidden=!s.interactive&&!s.replay
-  if(s.replay) {
-    document.querySelector('label').textContent='追问 · 最近 5 秒'
-    $('text').placeholder='刚才回复有跳动吗？'
-    $('sendLabel').textContent='请模型回看'
-    $('hint').textContent=s.answer||'追问和近期选区帧会发给已授权的模型，结果见终端和报告。'
-  }
-  $('send').disabled=busy||s.pending||!$('text').value.trim()
+  const suspended=s.phase==='suspended'
+  if(suspended) {
+    $('title').textContent='临时任务完成'
+    $('detail').textContent=(s.readings?s.readings+'。':'')+'原任务已保留，继续时会重新定位。'
+  } else if(s.temporary) $('phase').textContent='临时任务 · '+$('phase').textContent
+  $('toggleLabel').textContent=s.paused?(ready?'开始运行':suspended?'继续原任务':'继续运行'):'暂停并接管'
+  $('stop').disabled=false
+  $('toggle').disabled=busy||s.answering
+  $('composer').hidden=s.phase==='finished'||!s.interactive&&!s.replay
+  $('modes').hidden=!s.session
+  $('monitor').hidden=s.phase==='finished'||!s.session||!s.replay
+  $('watch').textContent=s.monitoring?'关闭异常送检':'开启异常送检'
+  $('watch').setAttribute('aria-pressed',String(s.monitoring))
+  $('event').textContent=s.event&&s.monitoring?(s.event.ms/1000).toFixed(1)+' s · '+findings[s.event.finding]:
+    s.monitoring?'正在监测闪回、跳动和停顿恢复':'开启后，异常前后的整屏选帧会发给模型。'
+  if(!s.session)mode=s.replay?'question':'say'
+  else if(!mode||mode==='temporary'&&s.temporary)mode=s.temporary?(s.replay?'question':'say'):'temporary'
+  compose()
 }
-async function poll(){
-  if(ended)return
+function compose(){
+  const s=state
+  for(const button of document.querySelectorAll('[data-mode]')){
+    const name=button.dataset.mode
+    button.hidden=name==='question'&&!s.replay||name==='temporary'&&s.temporary
+    button.setAttribute('aria-pressed',String(name===mode))
+  }
+  const question=mode==='question', temp=mode==='temporary'
+  document.querySelector('label').textContent=s.session?'会话指令':question?'追问 · 最近 5 秒':'插话接管'
+  $('text').placeholder=question?'刚才画面是否闪回？':temp&&s.model?'先检查一下当前页面的播放状态':'例如，点击设置，确认通用'
+  $('sendLabel').textContent=question?'请模型回看':temp?'执行临时任务':'替换后续步骤'
+  $('hint').textContent=question?(s.answering?'正在回看…':s.answer||'发送问题和最近 5 秒的抽样画面给模型。'):
+    temp?(s.model?'使用当前模型。':'使用本地中文指令。')+'完成后暂停，等待你继续原任务。':'执行本地中文指令，放弃原计划，结果标为需复核。'
+  $('send').disabled=busy||s.pending||s.answering||!$('text').value.trim()
+}
+for(const button of document.querySelectorAll('[data-mode]'))button.onclick=()=>{
+  mode=button.dataset.mode
+  compose()
+  $('text').focus()
+}
+$('watch').onclick=()=>command(state.monitoring?'unwatch':'watch')
+async function renderImage(data){
+  latest=data
+  if(decoding)return
+  decoding=true
   try {
-    const s=await request('frame',{seq})
-    if(s.image){
+    while(latest&&!ended){
       const img=new Image()
-      img.src='data:image/png;base64,'+s.image
+      img.src='data:image/png;base64,'+latest
+      latest=null
       await img.decode()
+      if(ended)break
       $('phone').src=img.src
-      $('empty').hidden=true
       $('screen').hidden=false
-      seq=s.seq
+      $('empty').hidden=true
     }
-    display(s)
-    setTimeout(poll,85)
+  } catch { $('notice').textContent='预览解码失败，请检查画面。' }
+  finally {decoding=false}
+}
+async function stream(){
+  try {
+    const r=await fetch('/stream',{method:'POST', headers:{Authorization:'Bearer '+key}})
+    if(!r.ok)throw Error(String(r.status))
+    const reader=r.body.pipeThrough(new TextDecoderStream()).getReader()
+    let rest=''
+    for(;;){
+      const {value,done}=await reader.read()
+      if(done)throw Error('closed')
+      const lines=(rest+value).split('\n')
+      rest=lines.pop()
+      for(const line of lines){
+        const s=JSON.parse(line)
+        if(!state?.session&&s.session)mode='temporary'
+        if(state?.temporary&&!s.temporary&&s.session)mode='temporary'
+        display(s)
+        if(s.image)void renderImage(s.image)
+      }
+    }
   } catch(e) {
     ended=true
     $('net').textContent='连接已关闭'
@@ -80,21 +132,21 @@ async function poll(){
   }
 }
 async function command(action){
-  if(busy||ended||!state)return
+  if(ended||!state||busy&&!['stop','pause'].includes(action))return
   busy=true
   $('notice').textContent=''
   try {
-    const r=await request(action,['say','question'].includes(action)?{text:$('text').value}:{})
+    const r=await request(action,['say','temporary','question'].includes(action)?{text:$('text').value}:{})
     if(r.error)$('notice').textContent='指令未接受 · '+r.error
-    else if(['say','question'].includes(action)){ $('text').value=''; $('notice').textContent=action==='say'?'已提交新指令。':'追问已提交。' }
+    else if(['say','temporary','question'].includes(action)){ $('text').value=''; $('notice').textContent=action==='question'?'追问已提交。':'已提交新指令。' }
   } catch { $('notice').textContent='未收到确认，请核对终端状态。' }
-  finally { busy=false }
+  finally { busy=false; if(!ended&&state)display(state) }
 }
 $('toggle').onclick=()=>command(state.paused?'resume':'pause')
 $('stop').onclick=()=>command('stop')
-$('text').oninput=()=>{if(state) $('send').disabled=busy||state.pending||!$('text').value.trim()}
+$('text').oninput=()=>{if(state)compose()}
 $('text').onfocus=()=>{if(state?.interactive&&!state.paused)command('pause')}
-$('send').onclick=()=>command(state.replay?'question':'say')
+$('send').onclick=()=>command(mode)
 document.addEventListener('keydown',e=>{
   if(e.repeat||e.isComposing||!state)return
   if(e.key==='Escape'&&state.interactive)command('pause')
@@ -120,4 +172,4 @@ if(document.fullscreenEnabled){
     $('expand').title=label
   })
 }
-poll()
+stream()

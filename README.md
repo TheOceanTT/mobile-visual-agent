@@ -27,6 +27,14 @@ Install FFmpeg and open the iOS Settings home page in Simplified Chinese. Follow
 "$MVA" run --companion --case examples/settings.ios.json
 ```
 
+### Gemini Live
+
+Install FFmpeg, set [`GEMINI_API_KEY`](https://aistudio.google.com/apikey) locally and open a livestream. This command shares the full screen for localization, then only the [selected region](docs/GUIDE.md#gemini-live).
+
+```sh
+"$MVA" live --allow-screen "Watch the livestream for 30 seconds and check for black frames or flicker"
+```
+
 ### Ask in one sentence
 
 [Configure the model and screen access](docs/GUIDE.md#one-sentence-tasks), then open the app. During observation, ask a follow-up such as “Did the reply just jump?”
@@ -49,4 +57,4 @@ Open the [HTML report](docs/GUIDE.md#observation-report) printed by the CLI. Sui
 
 **Devices**　[Physical iPhone](docs/GUIDE.md#physical-iphone) · [Device support](docs/GUIDE.md#device-support) · [Troubleshooting](docs/GUIDE.md#troubleshooting)<br>
 **Tests**　[Natural-language tasks](docs/GUIDE.md#natural-language-tasks) · [Continuous observation](docs/GUIDE.md#continuous-observation) · [Linked checks](examples/linked-content.json) · [Test your app](docs/REFERENCE.md#add-your-own-app)<br>
-**Development**　[Source map](docs/REFERENCE.md#runtime-and-drivers) · [Third-party components](THIRD_PARTY.md) · [MIT + NO CLAUDE](LICENSE)
+**Development**　[Source map](docs/REFERENCE.md#runtime-and-drivers) · [Third-party components](THIRD_PARTY.md) · [MIT](LICENSE)

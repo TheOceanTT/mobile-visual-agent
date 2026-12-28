@@ -77,3 +77,7 @@ kbd { display: inline-block; padding: 2px 6px; font-size: 11px; border: 1px soli
   .foot { padding-top: 16px }
   textarea { font-size: 16px }
 }
+#modes { gap: 4px; margin-top: 12px }
+#modes button, #watch { font-size: 12px; min-height: 34px; padding: 0 10px; color: var(--dim) }
+#modes button[aria-pressed=true], #watch[aria-pressed=true] { background: #67e6c41a; color: var(--teal) }
+#monitor { display: flex; gap: 10px; align-items: center; margin-top: 16px; font-size: 12px; color: var(--dim) }

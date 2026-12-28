@@ -217,3 +217,37 @@ test('观察报告内嵌无声选区录像，按真实时间回放，保留独�
   assert.deepEqual(data.samples, report.samples)
   assert.equal(data.status, 'pass')
 })
+
+test('单帧闪回在首秒基线之前立即送检', streaming, async t => {
+  const f=await fixture(t)
+  let n=0
+  const url=await feed(t,'mpjpeg',()=>Number(++n===5))
+  f.state.observe=content=>observeReply(content,'flicker')
+  const out=await observeResult(f,1,'--allow-screen','--stream-url',url)
+  const report=JSON.parse(await readFile(out.file))
+  const w=report.windows[0]
+  assert.equal(w.trigger,'event')
+  assert.ok(w.endMs<1000)
+  assert.equal(w.frames.at(-1),w.eventFrames[0])
+  assert.ok(w.frames.includes(w.eventFrames[0]-1))
+})
+
+test('连续闪回触发限频后，停帧期间仍会提交下一组异常', streaming, async t => {
+  const f=await fixture(t)
+  let index=0
+  const sent=[]
+  const url=await feed(t,'mpjpeg',()=>{
+    index++
+    if(index>9 && index<19)return undefined
+    return Number(index===5 || index===7)
+  })
+  f.state.observe=content=>{
+    sent.push(index)
+    return observeReply(content,'flicker')
+  }
+  const out=await observeResult(f,1,'--allow-screen','--stream-url',url)
+  const report=JSON.parse(await readFile(out.file))
+  assert.equal(report.windows[1].trigger,'event')
+  assert.ok(sent[1]>9 && sent[1]<19,JSON.stringify(sent))
+  assert.equal(out.reason,'visual_anomaly')
+})

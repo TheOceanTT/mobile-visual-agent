@@ -135,3 +135,65 @@ test('ask --live 使用视频流观察同名正文的第 2 条，操作模型只
   assert.equal(state.calls.includes('screenshot'), false)
   assert.ok(state.prompts.every(msg => msg[1].content.length === 1))
 })
+
+for (const [reason,label] of [['ambiguous_selector','详情'],['invalid_condition','发送'],['condition_not_authorized','主页'],['condition_timeout','更多']]) {
+  test('条件操作不派发 ' + reason, streaming, async t => {
+    const f = await fixture(t)
+    f.state.streamUrl = await feed(t, 'mpjpeg', () => 0)
+    f.state.roots = () => [{ label:'详情' },{ label:'详情' }]
+    f.state.reply = () => ({action:'whenVisible', condition:{action:'tap', label, timeoutMs:350}})
+    const result = await f.call('run','--device',f.device,'--app',app,'--task','点击「详情」，点击「更多」',
+      '--planner','model','--allow-ui','--live').then(() => assert.fail('意外成功'), e => f.track(JSON.parse(e.stdout)))
+    assert.equal(result.reason,reason)
+    assert.equal(f.state.taps,0)
+    assert.equal(f.state.releases.length,1)
+  })
+}
+
+test('Android 只有一张无长度 JPEG 时可以启动，条件触发后不补静帧', streaming, async t => {
+  const f = await fixture(t)
+  let sent = -1
+  f.state.devices = [{udid:f.device,platform:'android',kind:'device',state:'device'}]
+  f.state.streamUrl = await feed(t,'mpjpeg',() => sent===f.state.taps ? undefined : (sent=f.state.taps),false)
+  const out=await f.call('run','--device',f.device,'--app',app,'--live','--task','等待「打开」出现后点击，确认已打开')
+  const report=JSON.parse(await readFile(out.file))
+  assert.equal(out.status,'pass')
+  assert.equal(report.stream.onChange,true)
+  assert.equal(report.stream.frames,2)
+  assert.equal(f.state.taps,1)
+})
+
+test('转场改变目标身份时会取消尚未完成的模型推理', streaming, async t => {
+  const f = await fixture(t)
+  let moved = false, completed = false
+  f.state.streamUrl = await feed(t, 'mpjpeg', () => Number(moved))
+  f.state.onModel = async () => { moved = true; await wait(2000); completed = true }
+  f.state.roots = () => [{label:moved ? '其他页' : '详情'}]
+  const out = await f.call('run','--device',f.device,'--app',app,'--task','打开详情','--live','--planner','model','--allow-ui')
+    .then(() => assert.fail('意外成功'), e => f.track(JSON.parse(e.stdout)))
+  assert.equal(out.reason,'stale_target')
+  assert.equal(completed,false)
+  assert.equal(f.state.taps,0)
+})
+
+test('收起菜单必须同时看到原页面且菜单已消失，确认后才返回', streaming, async t => {
+  const f = await fixture(t)
+  let menu = true, returnedEarly = false
+  f.state.streamUrl = await feed(t,'mpjpeg',() => f.state.taps % 2)
+  f.state.roots = () => f.state.taps === 2 ? [{label:'列表'}] :
+    [{label:'标题'}, {label:'返回'}, ...(menu ? [{label:'复制'}] : [])]
+  f.state.onTap = () => {
+    if (f.state.taps===1) setTimeout(() => {menu=false}, 650)
+    else returnedEarly=menu
+  }
+  await writeFile(f.path,JSON.stringify({version:1,name:'dismiss',app,steps:[
+    {tap:{label:'标题'},expect:[{label:'标题'}],expectAbsent:[{label:'复制'}]},
+    {tap:{label:'返回'},expect:[{label:'列表'}]}
+  ]}))
+  const out=await f.call('run','--device',f.device,'--live','--case',f.path)
+  const {steps}=JSON.parse(await readFile(out.file))
+  assert.equal(out.status,'pass')
+  assert.equal(returnedEarly,false)
+  assert.equal(f.state.taps,2)
+  assert.ok(steps[0].timing.responseMs>=600)
+})

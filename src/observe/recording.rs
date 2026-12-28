@@ -56,6 +56,7 @@ impl Recording {
                 "+faststart",
             ])
             .arg(&temp.0)
+            .env_remove("GEMINI_API_KEY")
             .env_remove("VISION_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

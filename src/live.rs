@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::watch,
     task::JoinHandle,
@@ -33,6 +33,7 @@ struct Buffer {
     frames: VecDeque<Arc<Frame>>,
     key: Option<Arc<Frame>>,
     key_count: u64,
+    last_change: u64,
     started: Option<Instant>,
     key_times: VecDeque<(u64, u128)>,
     guard: Option<Guard>,
@@ -65,6 +66,9 @@ impl Buffer {
             (None, _) => true,
             (Some(last), _) => difference(&last.pixels, &pixels)? >= 0.02,
         };
+        if duplicate.is_none() {
+            self.last_change = seq;
+        }
         if duplicate.is_none()
             && let Some(g) = &mut self.guard
         {
@@ -152,6 +156,27 @@ impl Gate {
         self.0.lock().unwrap().check(rect)
     }
 }
+pub struct Feed {
+    gate: Gate,
+    notices: watch::Receiver<u64>,
+}
+impl Feed {
+    pub fn latest(&self) -> Result<Arc<Frame>> {
+        Ok(self.gate.0.lock().unwrap().latest()?.clone())
+    }
+    pub async fn after(&self, seq: u64) -> Result<Arc<Frame>> {
+        let mut rx = self.notices.clone();
+        loop {
+            // 通知只负责唤醒，逐帧复核从环形缓冲区读取，不能跳过中间画面。
+            rx.borrow_and_update();
+            if let Some(frame) = self.gate.0.lock().unwrap().after(seq)? {
+                return Ok(frame);
+            }
+            rx.changed().await.context("stream_disconnected")?;
+        }
+    }
+}
+
 pub struct Live {
     pub gate: Gate,
     pub companion: Option<crate::companion::Companion>,
@@ -184,17 +209,20 @@ pub fn format(url: &str) -> Result<&'static str> {
 }
 
 impl Live {
-    pub async fn start(url: &str, on_change: bool) -> Result<Self> {
+    pub async fn start(url: &str, phone: bool, android: bool) -> Result<Self> {
         let source = format(url)?;
+        let reframe = android && source == "mpjpeg";
+        let on_change = phone || reframe;
         // 只消费原始到达帧，不按固定帧率补帧。PAM 每帧携带宽高，可检测旋转。
         let mut child = Command::new("ffmpeg")
+            .env_remove("GEMINI_API_KEY")
             .kill_on_drop(true)
             .args([
                 "-nostdin",
                 "-loglevel",
                 "error",
                 "-protocol_whitelist",
-                "http,tcp",
+                if reframe { "pipe" } else { "http,tcp" },
                 "-probesize",
                 "32",
                 "-analyzeduration",
@@ -206,7 +234,7 @@ impl Live {
                 "-f",
                 source,
                 "-i",
-                url,
+                if reframe { "pipe:0" } else { url },
                 "-an",
                 "-vf",
                 "scale=w=min(640\\,iw):h=-2",
@@ -224,7 +252,11 @@ impl Live {
                 "image2pipe",
                 "pipe:1",
             ])
-            .stdin(Stdio::null())
+            .stdin(if reframe {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -236,10 +268,24 @@ impl Live {
         }));
         let gate = Gate(state.clone());
         let (events, notices) = watch::channel(0u64);
+        let address = url.to_owned();
+        let mut input = child.stdin.take();
         let task = tokio::spawn(async move {
+            let pump = async {
+                match input.as_mut() {
+                    Some(pipe) => android_frames(&address, pipe).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(pump);
             let error = loop {
                 // USB 真机静止时不一定发送帧。保留首帧超时和断连错误，不合成重复样本。
-                let next = read_frame(&mut reader);
+                let next = async {
+                    tokio::select! {
+                        result = read_frame(&mut reader)=> result,
+                        result = &mut pump=>Err(result.unwrap_err()),
+                    }
+                };
                 let result = if on_change && *events.borrow() != 0 {
                     next.await
                 } else {
@@ -291,16 +337,14 @@ impl Live {
     pub fn health(&self) -> Result<()> {
         self.gate.0.lock().unwrap().latest().map(|_| ())
     }
-    pub async fn after(&self, seq: u64) -> Result<Arc<Frame>> {
-        let mut rx = self.notices.clone();
-        loop {
-            // 通知只负责唤醒，逐帧复核从环形缓冲区读取，不能跳过中间画面。
-            rx.borrow_and_update();
-            if let Some(frame) = self.gate.0.lock().unwrap().after(seq)? {
-                return Ok(frame);
-            }
-            rx.changed().await.context("stream_disconnected")?;
+    pub fn subscribe(&self) -> Feed {
+        Feed {
+            gate: self.gate.clone(),
+            notices: self.notices.clone(),
         }
+    }
+    pub async fn after(&self, seq: u64) -> Result<Arc<Frame>> {
+        self.subscribe().after(seq).await
     }
     pub fn seq(&self) -> u64 {
         self.gate
@@ -341,6 +385,59 @@ impl Live {
             None => Ok(state.latest()?.clone()),
         }
     }
+    // 大范围变化只触发重新核对控件树，不能让局部动画取消无关的读取任务。
+    pub async fn scene_change(&self, since: u64) -> Result<u64> {
+        let mut rx = self.notices.clone();
+        loop {
+            rx.borrow_and_update();
+            {
+                let buffer = self.gate.0.lock().unwrap();
+                buffer.latest()?;
+                if let Some(frame) = &buffer.key
+                    && frame.seq > since
+                {
+                    return Ok(frame.seq);
+                }
+            }
+            rx.changed().await.context("stream_disconnected")?;
+        }
+    }
+    pub async fn interruption(&self) -> anyhow::Error {
+        match self.control() {
+            Some(c) => c.interruption().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    // 内容重复的帧不会触发读树。上限用于仅更新可访问性树、没有新画面的设备。
+    pub async fn wake(&self, seq: u64, limit: Duration) -> Result<()> {
+        let mut rx = self.notices.clone();
+        let event = async {
+            loop {
+                rx.borrow_and_update();
+                {
+                    let buffer = self.gate.0.lock().unwrap();
+                    buffer.latest()?;
+                    if buffer.last_change > seq {
+                        return Ok(());
+                    }
+                }
+                rx.changed().await.context("stream_disconnected")?;
+            }
+        };
+        match timeout(limit, event).await {
+            Ok(result) => result,
+            Err(_) => self.health(),
+        }
+    }
+
+    pub async fn settle_frame(&mut self) -> Result<()> {
+        if self.on_change() {
+            self.wake(self.seq(), Duration::from_millis(90)).await
+        } else {
+            self.next(None).await.map(|_| ())
+        }
+    }
     pub async fn failure(&self) -> anyhow::Error {
         let mut rx = self.notices.clone();
         loop {
@@ -352,6 +449,49 @@ impl Live {
             }
         }
     }
+}
+
+// Android 的 Argent 预览不带 Content-Length。静屏时下一条 multipart 边界可能一直不来，
+// 按 JPEG 结束标志补长度，让 FFmpeg 立即交付完整帧，不复制静帧。
+async fn android_frames(
+    url: &str,
+    input: &mut tokio::process::ChildStdin,
+) -> Result<std::convert::Infallible> {
+    let mut stream = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?
+        .get(url)
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.chunk().await? {
+        let mut from = bytes.len().saturating_sub(1);
+        bytes.extend_from_slice(&chunk);
+        while let Some(pos) = bytes[from..].windows(2).position(|b| b == [0xff, 0xd9]) {
+            let end = from + pos + 2;
+            let start = bytes[..end]
+                .windows(2)
+                .position(|b| b == [0xff, 0xd8])
+                .context("invalid_jpeg")?;
+            input
+                .write_all(
+                    format!(
+                        "--Frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                        end - start
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            input.write_all(&bytes[start..end]).await?;
+            input.write_all(b"\r\n").await?;
+            bytes.drain(..end);
+            from = 0;
+        }
+        ensure!(bytes.len() <= 16 * 1024 * 1024, "oversize_frame");
+    }
+    bail!("stream_disconnected")
 }
 
 async fn read_frame(r: &mut (impl AsyncBufRead + Unpin)) -> Result<RgbaImage> {

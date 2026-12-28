@@ -49,6 +49,11 @@
     </div>
     <div id="composer" hidden>
       <h2><label for="text">插话接管</label></h2>
+      <div class="row" id="modes" hidden>
+        <button data-mode="temporary">临时任务</button>
+        <button data-mode="question">回看</button>
+        <button data-mode="say">替换计划</button>
+      </div>
       <div class="input">
         <textarea id="text" rows="3" maxlength="600" placeholder="例如，点击设置，确认通用" aria-describedby="hint"></textarea>
         <div class="section">
@@ -57,6 +62,10 @@
         </div>
       </div>
       <p id="hint">在当前应用内执行本地中文指令。原计划会中止，结果标为需复核。</p>
+    </div>
+    <div id="monitor" hidden>
+      <button id="watch" aria-pressed="false">开启异常送检</button>
+      <span id="event" role="status">开启后，异常前后的整屏选帧会发给模型。</span>
     </div>
     <p id="notice" role="alert"></p>
     <div class="foot">

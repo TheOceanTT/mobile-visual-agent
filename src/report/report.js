@@ -86,12 +86,30 @@ if (r.steps.length) {
     const step = add($('steps'),'div','','step '+s.status)
     const row = add(step,'div','','row')
     add(row,'span',String(i+1).padStart(2,'0'),'index')
-    add(row,'b',actions[s.action]||'准备')
+    add(row,'b',(s.temporary?'临时 · ':'')+(actions[s.action]||'准备'))
     if (s.frames != null) add(row,'small',s.frames+' 帧')
     add(row,'span',states[s.status]||s.status,'tag')
+    if (s.timing) {
+      const labels = {captureMs:'采集', decisionMs:'决策', conditionMs:'条件处理', settleMs:'稳定检查', dispatchMs:'派发时刻 +', ackMs:'回执', responseMs:'结果确认', totalMs:'总计'}
+      const times = Object.entries(labels).filter(([k]) => s.timing[k] != null).map(([k,label]) => label+' '+s.timing[k]+' ms')
+      if (s.proactive) times.unshift('模型提示变化')
+      add(step,'small',times.join(' · '))
+    }
     if (s.reason) add(step,'div',s.reason,'cause')
     strip(step,s)
     proofs(step,i+1)
+  }
+}
+if (r.mode==='task' && (r.sessionWindows?.length || r.replays?.length)) {
+  $('steps').hidden = false
+  add($('steps'),'h2','会话观察')
+  for(const [label, windows] of [['异常送检',r.sessionWindows],['手动回看',r.replays]]) {
+    for(const w of windows || []) {
+      const finding=w.result?.finding || 'pending'
+      const entry=add($('steps'),'div','','step '+(['normal','idle'].includes(finding)?'pass':'review'))
+      add(entry,'b',label+' · '+names[finding])
+      add(entry,'div',sec(w.startMs)+' – '+sec(w.endMs)+' · '+(w.frames?.length||0)+' 帧','cause')
+    }
   }
 }
 const samples=r.samples||[], stats=r.summary||{};

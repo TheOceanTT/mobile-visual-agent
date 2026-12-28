@@ -3,6 +3,7 @@ mod ask;
 mod companion;
 mod device;
 mod driver;
+mod gemini;
 mod library;
 mod live;
 mod matrix;
@@ -39,6 +40,8 @@ struct Cli {
 enum Action {
     /// Describe a phone task or a continuous visual check in one sentence
     Ask(ask::Args),
+    /// Use Gemini Live for a natural-language task (GEMINI_API_KEY)
+    Live(ask::Args),
     /// Run an Excel, CSV or Markdown test suite on one device
     Test(suite::Args),
     /// Watch a live stream with a multimodal model, without controlling the device
@@ -142,10 +145,11 @@ async fn entry() -> Result<u8> {
         }
         Err(_) => bail!("invalid_command"),
     };
+    let gemini = matches!(cli.command, Action::Live(_));
     match cli.command {
-        Action::Ask(args) => {
+        Action::Ask(args) | Action::Live(args) => {
             let structured = args.json || ask::enabled("MVA_JSON");
-            return match ask::start(args).await {
+            return match ask::start(args, gemini).await {
                 Ok(code) => Ok(code),
                 Err(e) => {
                     let reason = reason(&e);

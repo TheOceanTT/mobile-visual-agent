@@ -8,7 +8,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, time::Duration};
-use tokio::{task::JoinSet, time::timeout};
+use tokio::{
+    task::JoinSet,
+    time::{Instant, timeout},
+};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +59,7 @@ pub struct Scheduler {
     pub uncovered: usize,
     pub uncertain: usize,
     pub requests: usize,
+    next_submit: Option<Instant>,
 }
 
 impl Scheduler {
@@ -74,6 +78,7 @@ impl Scheduler {
             uncovered: 0,
             uncertain: 0,
             requests: 0,
+            next_submit: None,
         }
     }
 
@@ -81,10 +86,28 @@ impl Scheduler {
         !self.pending.is_empty()
     }
 
+    // 按变化出帧的手机在事件后可能静止，不能靠下一帧唤醒限频中的请求。
+    pub fn deadline(&self, window: &Window, last: &Point) -> Option<Instant> {
+        if self.busy() || !(self.requests == 0 && last.sample.ms >= 1000 || window.ready(last)) {
+            return None;
+        }
+        Some(self.next_submit.unwrap_or_else(Instant::now))
+    }
+
+    pub async fn due(deadline: Option<Instant>) {
+        match deadline {
+            Some(t) if t > Instant::now() => tokio::time::sleep_until(t).await,
+            Some(_) => (),
+            None => std::future::pending().await,
+        }
+    }
+
     pub fn submit(&mut self, window: Window, last: &Point, samples: &[Sample], report: &mut Value) {
         assert!(!self.busy());
+        self.next_submit = Some(Instant::now() + Duration::from_millis(250));
         let mut info = json!({
             "startMs": window.first.sample.ms, "endMs": last.sample.ms,
+            "trigger":window.trigger(last).unwrap_or(if self.requests == 0 {"baseline"} else {"tail"}),
             "changes":window.changes, "eventFrames":window.events,
             "maxGapMs":window.max_gap_ms,
         });
@@ -154,7 +177,7 @@ impl Scheduler {
         let model = self.model.clone();
         let region = self.region;
         self.pending.spawn(async move {
-            let messages = tokio::task::spawn_blocking(move || {
+            let content = tokio::task::spawn_blocking(move || {
                 let mut content = vec![json!({"type":"text","text":context.to_string()})];
                 for p in points {
                     let bytes = png(&region.crop(&p.frame.pixels)?)?;
@@ -164,13 +187,10 @@ impl Scheduler {
                     content.push(json!({"type":"text","text":serde_json::to_string(&p.sample)?}));
                     content.push(image_part(&bytes));
                 }
-                Ok::<_, anyhow::Error>(vec![
-                    json!({"role":"system","content":include_str!("prompt.txt")}),
-                    json!({"role":"user","content":content}),
-                ])
+                Ok::<_, anyhow::Error>(content)
             })
             .await??;
-            let reply = timeout(Duration::from_secs(45), model.chat(messages))
+            let reply = timeout(Duration::from_secs(45), model.observe(content))
                 .await
                 .context("decision_timeout")??;
             Decision::parse(&reply, &frames)

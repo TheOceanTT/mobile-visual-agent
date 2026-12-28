@@ -71,7 +71,7 @@ enum Location {
     Unknown {},
 }
 
-const ROUTE: &str = r#"将用户的一句话分流，只输出 JSON。不要执行指令或回答问题。
+pub(crate) const ROUTE: &str = r#"将用户的一句话分流，只输出 JSON。不要执行指令或回答问题。
 只观察时间过程，如测试流畅性、滚动跟随、闪烁（包括先到达页面再观察，不含执行动作并验收指定正文的联动检查）返回 {"kind":"observe","seconds":30,"platform":null}。
 seconds 为用户指定的观察秒数，没有指定时按任务决定，普通流式回复用 30 秒。不得截断用户指定时长。
 长按、滑动、滚动、在普通输入框输入指定草稿、切换并检查指定内容变化或恢复（含联动闪回检测）、单次导航、读取、检查界面状态返回 {"kind":"task","platform":null}。platform 只按用户明确指定的设备填写，观察和操作均适用。iPhone 或 iOS 真机填 "iphone"，iOS 模拟器填 "ios-simulator"，只说 iOS 填 "ios"，Android 填 "android"，只说真机填 "physical"，未指定填 null。不要根据应用名推测设备。
@@ -108,7 +108,7 @@ pub fn enabled(name: &str) -> bool {
     env::var(name).is_ok_and(|s| s == "1")
 }
 
-pub async fn start(args: Args) -> Result<u8> {
+pub async fn start(args: Args, gemini: bool) -> Result<u8> {
     let goal = match args.goal {
         Some(s) => s,
         None => {
@@ -123,7 +123,12 @@ pub async fn start(args: Args) -> Result<u8> {
     let allow_screen = args.allow_screen || enabled("MVA_ALLOW_SCREEN");
     let allow_ui = args.allow_ui || enabled("MVA_ALLOW_UI");
     let actions = args.allow_actions || enabled("MVA_ALLOW_ACTIONS");
-    let model = VisionModel::configured()?;
+    let model = if gemini {
+        ensure!(allow_screen, "screen_permission_required");
+        VisionModel::gemini()?
+    } else {
+        VisionModel::configured()?
+    };
     let plan: Plan = infer(&model, ROUTE, goal, None).await?;
     let stream = args.stream_url.or_else(|| env::var("MVA_STREAM_URL").ok());
     ensure!(!args.live || stream.is_none(), "stream_device_conflict");
@@ -152,10 +157,10 @@ pub async fn start(args: Args) -> Result<u8> {
             ensure!(actions, "action_permission_required");
             ensure!(allow_ui, "ui_permission_required");
             opts.mode = "hybrid".into();
-            opts.live = args.live;
+            opts.live = gemini || args.live;
             opts.evidence = args.evidence || enabled("MVA_EVIDENCE");
             opts.task = Some(goal.into());
-            opts.planner = Some("model".into());
+            opts.planner = Some(if gemini { "gemini" } else { "model" }.into());
             platform
         }
         Plan::Stop {} => bail!("planner_stopped"),
@@ -228,7 +233,11 @@ pub async fn prepare(
         let nav = Task {
             app: &app,
             task: &goal,
-            planner: Planner::Model,
+            planner: if matches!(model, VisionModel::Gemini(_)) {
+                Planner::Gemini
+            } else {
+                Planner::Model
+            },
             screen: true,
             expect: None,
             open: false,
@@ -267,6 +276,16 @@ pub fn explain(reason: &str) -> &str {
         "device_selection_cancelled" => "已取消选择设备。",
         "device_busy" => "匹配的设备正在执行其他本地任务。",
         "ambiguous_device" => "有多台可用设备，请指定平台或用 DEVICE 选择一台。",
+        "missing_gemini_api_key" => "请在本机设置 GEMINI_API_KEY。",
+        "gemini_connection_failed" | "gemini_setup_timeout" | "gemini_disconnected" => {
+            "Gemini Live 连接失败或中断，请检查网络和服务可用性。"
+        }
+        "gemini_unauthorized" | "gemini_forbidden" | "gemini_request_rejected" => {
+            "Gemini Live 拒绝了请求，请检查密钥和项目权限。"
+        }
+        "gemini_missing_tool_call" => "Gemini Live 本轮结束时未提交工具结果。",
+        "gemini_invalid_tool_call" => "Gemini Live 返回了不符合约定的工具调用。",
+        "gemini_rate_limited" => "Gemini Live 请求受限，请检查项目配额。",
         "missing_model_config" => "请先配置 VISION_URL 和 VISION_MODEL。",
         "screen_permission_required" => "定位页面需要发送整屏，确认允许后设置 MVA_ALLOW_SCREEN=1。",
         "action_permission_required"
@@ -300,6 +319,7 @@ pub fn explain(reason: &str) -> &str {
         "unsupported_action" => "当前驱动不支持此动作。",
         "visual_unconfirmed" => "画面证据不足，需要复核。",
         "stop_requested" => "已停止。",
+        "session_visual_review" => "会话中发现视觉异常或证据不足，请查看报告中的送检和回看记录。",
         "planner_stopped" => "无法安全确定下一步，请具体描述目标。",
         _ => "未能完成任务，请检查错误码。",
     }

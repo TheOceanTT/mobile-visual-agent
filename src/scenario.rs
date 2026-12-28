@@ -74,6 +74,8 @@ impl Step {
 pub struct Step {
     tap: Option<Selector>,
     expect: Vec<Selector>,
+    #[serde(default, rename = "expectAbsent")]
+    absent: Vec<Selector>,
     instruction: Option<String>,
     watch: Option<WatchSpec>,
     #[serde(rename = "longPress")]
@@ -134,7 +136,7 @@ impl Scenario {
             if let Some(WatchSpec::Target(w)) = &step.watch {
                 w.validate()?;
             }
-            for sel in &step.expect {
+            for sel in step.expect.iter().chain(&step.absent) {
                 sel.validate()?;
             }
         }
@@ -178,6 +180,11 @@ impl ScenarioRun<'_> {
                 return Ok(false);
             }
         }
+        for s in &spec.absent {
+            if s.find(&nodes)?.is_some() {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
     async fn expect(&mut self, spec: &Step) -> Result<bool> {
@@ -188,10 +195,15 @@ impl ScenarioRun<'_> {
                 c.wait().await?;
                 until += start.elapsed();
             }
+            let seq = self.driver.live.as_ref().map(|l| l.seq());
             if self.matches(spec).await? {
                 return Ok(true);
             }
-            sleep(Duration::from_millis(100)).await;
+            if let (Some(live), Some(seq)) = (&self.driver.live, seq) {
+                live.wake(seq, Duration::from_millis(150)).await?;
+            } else {
+                sleep(Duration::from_millis(100)).await;
+            }
             if Instant::now() >= until {
                 return Ok(false);
             }
@@ -234,8 +246,7 @@ impl ScenarioRun<'_> {
             let image = self.driver.image(Some(vec![rect])).await?;
             if let Some(live) = &mut self.driver.live {
                 // 真机静止时可能停发，连续流则至少等到下一帧。期间闪回也会被记录。
-                sleep(Duration::from_millis(90)).await;
-                live.next(None).await?;
+                live.settle_frame().await?;
             }
             let node = sel.target(&self.driver.nodes(self.app).await?)?;
             verify_identity(&target, &node)?;
@@ -300,7 +311,9 @@ impl ScenarioRun<'_> {
         if let Some(c) = self.driver.control() {
             c.show("settling", action.name(), None, None);
         }
+        let start = Instant::now();
         let (initial, before) = self.baseline(sel, settle).await?;
+        step["timing"]["captureMs"] = json!(start.elapsed().as_millis());
         let rect = initial.frame.unwrap();
         step["before"] = json!(hash(&before));
         if !matches!(self.planner, Planner::Local) {
@@ -316,8 +329,10 @@ impl ScenarioRun<'_> {
                 ),
                 image: Some(png(&before)?),
                 turn: 0,
+                session: None,
             };
             let start = self.driver.live.as_ref().map(|l| l.seq());
+            let planning = Instant::now();
             let result = decide(
                 self.driver,
                 &self.planner,
@@ -327,10 +342,11 @@ impl ScenarioRun<'_> {
                     ensure!(rect.crop(&decode(bytes)?)? == before, "stale_target");
                     Ok(())
                 },
-                |nodes| verify_target(&initial, &sel.target(nodes)?),
+                |nodes| verify_target(&initial, &sel.target(&nodes)?),
                 self.app,
             )
             .await;
+            step["timing"]["decisionMs"] = json!(planning.elapsed().as_millis());
             if let (Some(start), Some(live)) = (start, &self.driver.live) {
                 step["monitored"] = json!(live.seq().saturating_sub(start));
             }
@@ -354,6 +370,8 @@ impl ScenarioRun<'_> {
             }
             verify_target(&initial, &current)?;
             let mut watch = Watch::new(&before, rect, WatchMode::Reversion);
+            step["timing"]["dispatchMs"] = json!(start.elapsed().as_millis());
+            let sent = Instant::now();
             let mut exec = Execution {
                 driver: self.driver,
                 current: &current,
@@ -369,7 +387,9 @@ impl ScenarioRun<'_> {
                 exec.dispatch(watched.then_some(&mut watch), None, publish)
                     .await?;
             }
-            if !self.expect(spec).await? {
+            let confirmed = self.expect(spec).await?;
+            step["timing"]["responseMs"] = json!(sent.elapsed().as_millis());
+            if !confirmed {
                 return Ok(false);
             }
             if watched && tracking.is_none() {
@@ -425,9 +445,11 @@ pub(crate) async fn run_case(
     for (index, spec) in s.steps.iter().enumerate() {
         let mut publish = engine.driver.live_progress(report, spec.watched());
         let step = crate::report::begin_step(report);
+        let start = Instant::now();
         let status = engine
             .run_step(index > 0, spec, step, &mut bases, &mut publish)
             .await?;
+        step["timing"]["totalMs"] = json!(start.elapsed().as_millis());
         step["status"] = json!(status);
         if status == "fail" || status == "review" && verdict == "pass" {
             report["reason"] = step["reason"]

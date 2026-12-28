@@ -1,6 +1,8 @@
 mod history;
 mod inference;
+mod monitor;
 mod recording;
+pub(crate) use monitor::monitor;
 mod temporal;
 
 use crate::{
@@ -30,7 +32,10 @@ pub struct Args {
     /// Read loopback MJPEG or H.264 directly, without a device driver
     #[arg(long)]
     stream_url: Option<String>,
-    /// Permit sending the task and selected frames to VISION_URL
+    /// Use Gemini Live with GEMINI_API_KEY instead of VISION_URL
+    #[arg(long)]
+    gemini: bool,
+    /// Permit sending the task and selected frames to the selected model
     #[arg(long)]
     allow_screen: bool,
     /// Also save the selected PNGs in the run directory
@@ -82,7 +87,11 @@ pub async fn start(args: Args) -> Result<u8> {
         args.device
     };
     let settings = Settings {
-        model: VisionModel::configured()?,
+        model: if args.gemini {
+            VisionModel::gemini()?
+        } else {
+            VisionModel::configured()?
+        },
         task: args.task,
         region: Some(args.region),
         seconds: args.seconds,
@@ -147,7 +156,9 @@ impl Settings {
                 url.as_str().context("invalid_stream_url")?.to_owned()
             }
         };
-        let mut live = Live::start(&url, on_change).await?;
+        let android = opts.stream_url.is_none() && report["capabilities"]["platform"] == "android";
+        let mut live = Live::start(&url, on_change, android).await?;
+        let on_change = live.on_change();
         if opts.companion {
             let panel = crate::companion::Companion::start(live.gate.clone(), dir, false).await?;
             timeout(Duration::from_secs(120), panel.control.wait())
@@ -162,10 +173,16 @@ impl Settings {
                 crate::ask::prepare(&self.model, &self.task, live, driver, opts, report).await?
             }
         };
-        if let Some(c) = live.control() {
-            c.show("observing", "observe", None, Some(region));
-        }
-        let first = if opts.natural || opts.companion {
+        let mut model = self.model.clone();
+        let session = if let VisionModel::Gemini(slot) = &mut model {
+            let session = crate::gemini::Session::open(crate::gemini::Prompt::Observation).await?;
+            *slot = Some(session.clone());
+            report["model"] = json!(crate::gemini::MODEL);
+            Some(session)
+        } else {
+            None
+        };
+        let first = if opts.natural || opts.companion || session.is_some() {
             live.next(None).await?
         } else {
             live.after(0).await?
@@ -187,7 +204,7 @@ impl Settings {
         let mut window = Window::new(tracker.last.clone());
         let mut samples = vec![tracker.last.sample.clone()];
         let mut scheduler = Scheduler::new(
-            self.model.clone(),
+            model,
             self.task.clone(),
             region,
             opts.evidence.then(|| dir.to_owned()),
@@ -207,11 +224,25 @@ impl Settings {
         if history.is_some() {
             report["replays"] = json!([]);
         }
+        if let Some(c) = live.control() {
+            c.show("observing", "observe", None, Some(region));
+        }
+        // 视频上传和窗口推理互不等待。编码落后时跳过预览，不堆积旧画面。
+        let mut preview = tokio::task::JoinSet::new();
+        let mut ticks = tokio::time::interval(Duration::from_secs(1));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let capture = async {
             loop {
+                let due = scheduler.deadline(&window, &tracker.last);
                 tokio::select! {
                     biased;
                     _ = sleep_until(deadline.into()) => break,
+                    Some(sent) = preview.join_next(), if !preview.is_empty() => sent??,
+                    _ = ticks.tick(), if session.is_some() && preview.is_empty() => {
+                        let stream = session.as_ref().unwrap().clone();
+                        let pixels = tracker.last.frame.pixels.clone();
+                        preview.spawn(async move { stream.preview(pixels, region).await });
+                    }
                     result = scheduler.receive(&samples,report), if scheduler.busy() => {
                         if let (Some(c), Some(answer)) = (live.control(), result?) {
                             c.answer(&answer);
@@ -220,6 +251,11 @@ impl Settings {
                     },
                     Some(query) = async { history.as_mut()?.next(&tracker.last, origin).await },
                         if replay.is_none() => replay = Some(query),
+                    _ = Scheduler::due(due) => {
+                        let batch = std::mem::replace(&mut window, Window::new(tracker.last.clone()));
+                        scheduler.submit(batch, &tracker.last, &samples, report);
+                        save(dir, report)?;
+                    },
                     next = live.after(tracker.last.sample.seq) => {
                         let frame = next?;
                         if frame.instant > deadline { break; }
@@ -233,7 +269,6 @@ impl Settings {
                     }
                 }
                 // 首次请求建立视觉基线。后续静止时不重复询问，推理积压时合并窗口。
-                let baseline = scheduler.requests == 0 && tracker.last.sample.ms >= 1000;
                 if !scheduler.busy()
                     && let Some(query) = replay.take()
                 {
@@ -241,10 +276,6 @@ impl Settings {
                     if let (Some(c), Some(answer)) = (live.control(), answer) {
                         c.answer(answer);
                     }
-                    save(dir, report)?;
-                } else if !scheduler.busy() && (baseline || window.ready(&tracker.last)) {
-                    let batch = std::mem::replace(&mut window, Window::new(tracker.last.clone()));
-                    scheduler.submit(batch, &tracker.last, &samples, report);
                     save(dir, report)?;
                 }
             }
@@ -268,6 +299,9 @@ impl Settings {
             "resumptions":samples.iter().filter(|s|s.resumed_after_ms.is_some()).count()});
         report["samples"] = json!(samples);
         capture?;
+        if let Some(sent) = preview.join_next().await {
+            sent??;
+        }
         if let Some(video) = recording {
             video.finish().await?;
             report["video"] = json!("observation.mp4");
@@ -288,6 +322,9 @@ impl Settings {
         {
             scheduler.submit(window, &tracker.last, &samples, report);
             scheduler.receive(&samples, report).await?;
+        }
+        if let Some(session) = session {
+            report["gemini"] = session.finish().await?;
         }
         let summary = &mut report["summary"];
         summary["requests"] = json!(scheduler.requests);

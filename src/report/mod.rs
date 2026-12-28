@@ -60,6 +60,7 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
         "started",
         "finished",
         "interventions",
+        "sessionWindows",
         "reason",
         "durationMs",
         "samples",
@@ -92,7 +93,8 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
                     })
                     .collect();
                 json!({
-                    "action":step["action"], "status":step["status"],
+                    "timing":step["timing"], "conditional":step["conditional"], "proactive":step["proactive"],
+                    "action":step["action"], "status":step["status"], "temporary":step["temporary"],
                     "reason":step["reason"].as_str().or(process["reason"].as_str()),
                     "frames":live.as_array().map(Vec::len),
                     "anomalyMs":frame_ms(&process["firstDifference"]), "timeline":timeline

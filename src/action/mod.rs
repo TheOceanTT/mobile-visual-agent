@@ -81,9 +81,26 @@ impl Execution<'_> {
         action.check_target(current)?;
         driver.checkpoint().await?;
         step["receipt"] = json!("unknown");
+        let sent = Instant::now();
         let Some(watch) = watch else {
+            let stream = driver
+                .live
+                .as_ref()
+                .filter(|live| live.on_change())
+                .map(|live| (live, live.seq()));
             driver.perform(current, action).await?;
+            if let Some(t) = step.get_mut("timing") {
+                t["ackMs"] = json!(sent.elapsed().as_millis());
+            }
             step["receipt"] = json!("acknowledged");
+            // 真机驱动可能先回执，转场首帧之前读树还拿不到前台应用。小范围变化仍按时检查。
+            if let Some((live, seq)) = stream {
+                match tokio::time::timeout(Duration::from_millis(150), live.scene_change(seq)).await
+                {
+                    Ok(frame) => step["responseKeyframe"] = json!(frame?),
+                    Err(_) => live.health()?,
+                }
+            }
             return Ok(());
         };
         step["live"] = json!([]);
@@ -134,10 +151,14 @@ impl Execution<'_> {
             // 即便设备的点击回执很慢，观察窗口也必须从派发时开始。
             let dispatch = async {
                 driver.perform(current, action).await?;
-                Ok::<_, anyhow::Error>(live.seq())
+                Ok::<_, anyhow::Error>((live.seq(), sent.elapsed().as_millis()))
             };
             let (action, observations) = tokio::join!(dispatch, collect);
-            step["ackSourceSeq"] = json!(action?);
+            let (seq, ack) = action?;
+            if let Some(t) = step.get_mut("timing") {
+                t["ackMs"] = json!(ack);
+            }
+            step["ackSourceSeq"] = json!(seq);
             step["receipt"] = json!("acknowledged");
             observations?;
         } else if driver.batch && matches!(action, Action::Tap) && tracking.is_none() {

@@ -1,4 +1,7 @@
-use crate::driver::Driver;
+use crate::{
+    driver::Driver,
+    gemini::{Prompt, Session},
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -10,7 +13,9 @@ use tokio::{
 
 const PROMPT: &str = include_str!("task/prompt.txt");
 
+#[derive(Clone, Copy)]
 pub enum Planner {
+    Gemini,
     Local,
     Model,
     Host,
@@ -21,15 +26,27 @@ pub struct Proposal {
     pub instruction: Option<String>,
     pub image: Option<Vec<u8>>,
     pub turn: usize,
+    pub session: Option<std::sync::Arc<Session>>,
 }
 #[derive(Clone)]
-pub struct VisionModel {
+pub enum VisionModel {
+    Http(HttpModel),
+    Gemini(Option<std::sync::Arc<Session>>),
+}
+
+#[derive(Clone)]
+pub struct HttpModel {
     client: reqwest::Client,
     url: reqwest::Url,
     model: String,
 }
 
 impl VisionModel {
+    pub fn gemini() -> Result<Self> {
+        crate::gemini::check_key()?;
+        Ok(Self::Gemini(None))
+    }
+
     pub fn configured() -> Result<Self> {
         let endpoint = env::var("VISION_URL").context("missing_model_config")?;
         let url = reqwest::Url::parse(&endpoint).context("invalid_model_config")?;
@@ -44,10 +61,48 @@ impl VisionModel {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self { client, url, model })
+        Ok(Self::Http(HttpModel { client, url, model }))
     }
 
     pub async fn chat(&self, messages: Vec<Value>) -> Result<String> {
+        match self {
+            Self::Http(http) => http.chat(messages).await,
+            Self::Gemini(Some(session)) => {
+                session
+                    .request(&messages.last().context("missing_model_input")?["content"])
+                    .await
+            }
+            Self::Gemini(None) => {
+                let content = &messages.last().context("missing_model_input")?["content"];
+                let system = if messages.len() == 2 {
+                    messages[0]["content"]
+                        .as_str()
+                        .context("missing_system_prompt")?
+                } else {
+                    ""
+                };
+                Session::once(Prompt::Task(system), content).await
+            }
+        }
+    }
+
+    pub async fn observe(&self, content: Vec<Value>) -> Result<String> {
+        match self {
+            Self::Http(http) => {
+                http.chat(vec![
+                    json!({"role":"system","content":include_str!("observe/prompt.txt")}),
+                    json!({"role":"user","content":content}),
+                ])
+                .await
+            }
+            Self::Gemini(Some(session)) => session.request(&Value::Array(content)).await,
+            Self::Gemini(None) => Session::once(Prompt::Observation, &Value::Array(content)).await,
+        }
+    }
+}
+
+impl HttpModel {
+    async fn chat(&self, messages: Vec<Value>) -> Result<String> {
         let mut req = self
             .client
             .post(self.url.clone())
@@ -77,8 +132,12 @@ pub fn image_part(img: &[u8]) -> Value {
 }
 
 impl Proposal {
-    async fn model(self) -> Result<Value> {
-        let model = VisionModel::configured()?;
+    async fn model(self, gemini: bool) -> Result<Value> {
+        let model = if gemini {
+            VisionModel::Gemini(Some(self.session.context("missing_gemini_session")?))
+        } else {
+            VisionModel::configured()?
+        };
         let mut messages = vec![];
         let text = if let Some(instruction) = &self.instruction {
             format!(
@@ -130,14 +189,16 @@ pub async fn decide(
     planner: &Planner,
     proposal: Proposal,
     mut inspect: impl FnMut(&[u8]) -> Result<()>,
-    mut verify_nodes: impl FnMut(&[crate::driver::Node]) -> Result<()>,
+    mut verify_nodes: impl FnMut(Vec<crate::driver::Node>) -> Result<()>,
     app: &str,
 ) -> Result<Value> {
     let confirm = proposal.instruction.is_some();
     let delay = if confirm { 30 } else { 60 };
     let work = async {
         let mut pending = match planner {
-            Planner::Model => Some(Pending(tokio::spawn(proposal.model()))),
+            Planner::Model | Planner::Gemini => Some(Pending(tokio::spawn(
+                proposal.model(matches!(planner, Planner::Gemini)),
+            ))),
             Planner::Host => Some(Pending(tokio::spawn(proposal.host()))),
             Planner::Callback => {
                 let img = proposal.image.map(|p| STANDARD.encode(p));
@@ -151,15 +212,18 @@ pub async fn decide(
             Planner::Local => bail!("invalid_planner"),
         };
         if let (Some(live), Some(p)) = (&driver.live, &mut pending) {
-            // 观测线程负责逐帧检查，无需让推理任务轮询驱动。
-            return tokio::select! {
-                e=live.failure()=>Err(e),
-                e=async { match live.control() {
-                    Some(c) => c.interruption().await,
-                    None => std::future::pending().await
-                }} => Err(e),
-                result=&mut p.0=>result?,
-            };
+            let mut cursor = live.seq();
+            loop {
+                tokio::select! {
+                    event=live.scene_change(cursor), if !confirm => {
+                        cursor=event?;
+                        verify_nodes(driver.nodes(app).await?)?;
+                    }
+                    e=live.failure()=>return Err(e),
+                    e=live.interruption()=>return Err(e),
+                    result=&mut p.0=>return result?,
+                }
+            }
         }
         loop {
             if let Some(p) = &mut pending {
@@ -178,7 +242,7 @@ pub async fn decide(
             }
             driver.stream(None, |bytes, _| inspect(bytes)).await?;
             if confirm && !driver.monitor {
-                verify_nodes(&driver.nodes(app).await?)?;
+                verify_nodes(driver.nodes(app).await?)?;
             }
         }
     };

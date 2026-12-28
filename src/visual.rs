@@ -544,6 +544,7 @@ pub async fn read_clip(clip: Value, r: Rect) -> Result<Value> {
             r.width, r.height, r.x, r.y
         );
         let out = Command::new("ffmpeg")
+            .env_remove("GEMINI_API_KEY")
             .kill_on_drop(true)
             .args([
                 "-nostdin",

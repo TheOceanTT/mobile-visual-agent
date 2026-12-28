@@ -27,6 +27,14 @@ MVA=./target/release/mobile-visual-agent
 "$MVA" run --companion --case examples/settings.ios.json
 ```
 
+### Gemini Live
+
+安装 FFmpeg，在本机设置 [`GEMINI_API_KEY`](https://aistudio.google.com/apikey)，打开直播间。下面的命令允许发送整屏定位，随后只上传[观察区域](docs/GUIDE.zh-CN.md#gemini-live)。
+
+```sh
+"$MVA" live --allow-screen "观察直播间 30 秒，检查黑屏和闪烁"
+```
+
 ### 直接说目标
 
 [配置模型并授权画面](docs/GUIDE.zh-CN.md#一句话启动)，打开待测页面。观察中可以追问「刚才好像跳了一下，帮我回看一下」。
@@ -49,4 +57,4 @@ MVA=./target/release/mobile-visual-agent
 
 **设备**　[iPhone 真机](docs/GUIDE.zh-CN.md#iphone-真机) · [设备支持](docs/GUIDE.zh-CN.md#设备支持) · [排障](docs/GUIDE.zh-CN.md#常见问题)<br>
 **用例**　[自然语言操作](docs/GUIDE.zh-CN.md#自然语言任务) · [持续观察](docs/GUIDE.zh-CN.md#持续观察) · [联动检查](examples/linked-content.json) · [接入自己的应用](docs/REFERENCE.zh-CN.md#接入自己的应用)<br>
-**开发**　[源码导航](docs/REFERENCE.zh-CN.md#运行器与设备驱动) · [第三方依赖](THIRD_PARTY.md) · [MIT + NO CLAUDE](LICENSE)
+**开发**　[源码导航](docs/REFERENCE.zh-CN.md#运行器与设备驱动) · [第三方依赖](THIRD_PARTY.md) · [MIT](LICENSE)

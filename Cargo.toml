@@ -3,7 +3,7 @@ name = "mobile-visual-agent"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license-file = "LICENSE"
+license = "MIT"
 publish = false
 
 [dependencies]

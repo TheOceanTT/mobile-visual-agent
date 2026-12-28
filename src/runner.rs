@@ -58,7 +58,10 @@ impl Options {
             );
             let p = self.planner.get_or_insert("local".to_owned());
             ensure!(p == "local" || self.allow_ui, "ui_permission_required");
-            ensure!(!self.allow_screen || p == "model", "screen_requires_model");
+            ensure!(
+                !self.allow_screen || p == "model" || p == "gemini",
+                "screen_requires_model"
+            );
             self.mode = if self.suite.is_some() {
                 "suite"
             } else {
@@ -170,7 +173,12 @@ impl Options {
                     self.stream_url.clone()
                 };
                 if let Some(url) = source {
-                    let mut stream = live::Live::start(&url, self.live && phone).await?;
+                    let mut stream = live::Live::start(
+                        &url,
+                        self.live && phone,
+                        self.live && report["capabilities"]["platform"] == "android",
+                    )
+                    .await?;
                     if self.companion {
                         stream.companion = Some(
                             crate::companion::Companion::start(stream.gate.clone(), dir, true)
@@ -220,6 +228,7 @@ impl Options {
                         }
                         let planner = match (replacement.is_some(), self.planner.as_deref()) {
                             (false, Some("model")) => Planner::Model,
+                            (false, Some("gemini")) => Planner::Gemini,
                             (false, Some("host")) => Planner::Host,
                             _ => Planner::Local,
                         };
@@ -245,6 +254,15 @@ impl Options {
                             screen: replacement.is_none() && self.allow_screen,
                             open: replacement.is_none() && (self.open || phone),
                         };
+                        if self.companion
+                            && replacement.is_none()
+                            && matches!(
+                                t.planner,
+                                Planner::Local | Planner::Model | Planner::Gemini
+                            )
+                        {
+                            return t.session(d, report).await.map(Some);
+                        }
                         Ok::<_, anyhow::Error>(Some(t.run(d, report).await?))
                     }
                     .await;

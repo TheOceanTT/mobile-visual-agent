@@ -13,6 +13,10 @@ const html = template.replace('<!--STYLE-->', () => base + styles)
   .replace('<!--SCRIPT-->', () => script)
 const token = randomBytes(32).toString('hex')
 const clients = new Map()
+const viewers = new Set()
+function subscription(active) {
+  process.stdout.write(JSON.stringify({action:'viewers', active}) + '\n')
+}
 let seq = 0
 const server = createServer(async (req, res) => {
   const host = '127.0.0.1:' + server.address().port
@@ -26,8 +30,27 @@ const server = createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/') {
     return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html)
   }
-  if (req.method !== 'POST' || req.url !== '/control' || req.headers.authorization !== 'Bearer ' + token) {
+  if (req.method !== 'POST' || !['/control','/stream'].includes(req.url) || req.headers.authorization !== 'Bearer ' + token) {
     return res.writeHead(403).end()
+  }
+  if (req.url === '/stream') {
+    if (viewers.size >= 4) return res.writeHead(429).end()
+    res.writeHead(200, {'Content-Type':'application/x-ndjson'})
+    res.flushHeaders()
+    viewers.add(res)
+    subscription(true)
+    res.on('drain', () => {
+      if (res.latest) {
+        const latest = res.latest
+        res.latest = null
+        res.write(latest)
+      }
+    })
+    res.on('close', () => {
+      viewers.delete(res)
+      if (!viewers.size) subscription(false)
+    })
+    return
   }
   if (clients.size >= 8) return res.writeHead(429).end()
   let message
@@ -39,7 +62,7 @@ const server = createServer(async (req, res) => {
       if (body.length > 4096) return res.writeHead(413).end()
     }
     message = JSON.parse(body)
-    if (typeof message?.action !== 'string') throw Error()
+    if (typeof message?.action !== 'string' || ['viewers','stopFlushed'].includes(message.action)) throw Error()
   } catch {
     return res.writeHead(400).end()
   }
@@ -51,8 +74,25 @@ const server = createServer(async (req, res) => {
 const input = createInterface({ input: process.stdin })
 input.on('line', line => {
   const { request, ...data } = JSON.parse(line)
+  if (request === undefined) {
+    // 慢客户端最多积压一个画面；状态更新不能挤掉尚未发出的图像。
+    const packet = line + '\n'
+    for (const res of viewers) {
+      if (!res.writableNeedDrain) res.write(packet)
+      else if (!data.image && res.latest) {
+        res.latest = JSON.stringify({...data, image:JSON.parse(res.latest).image}) + '\n'
+      } else res.latest = packet
+    }
+    return
+  }
   const res = clients.get(request)
   clients.delete(request)
+  if (data.stopping) {
+    const flushed = () => process.stdout.write('{"action":"stopFlushed"}\n')
+    if (!res || res.destroyed) flushed()
+    else res.once('close', flushed)
+    delete data.stopping
+  }
   res?.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
 })
 input.on('close', () => process.exit(0))
