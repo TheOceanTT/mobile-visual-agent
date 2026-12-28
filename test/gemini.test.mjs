@@ -139,3 +139,49 @@ for (const [scenario, reason] of [['disconnect', 'gemini_disconnected'], ['inval
     assert.equal((await f.log()).find(item => item.width).width, 32)
   })
 }
+
+test('同一轮预排两步，复用已确认页面并始终重新校验目标', streaming, async t => {
+  const f = await setup(t,'pipeline')
+  const s = f.state
+  s.streamUrl = await feed(t,'mpjpeg',()=>0)
+  s.roots = () => [
+    {label:'标题'},
+    ...['直播间','商品','详情','规格'].slice(s.taps,s.taps+1).map(label=>({label})),
+    ...(s.taps === 1 ? [{label:'说明'}] : [])
+  ]
+  const out = await f.call('live','点击「直播间」，点击「商品」，点击「详情」，确认规格','--allow-screen','--allow-ui','--allow-actions')
+  const {steps,uiTree}=JSON.parse(await readFile(out.file))
+  assert.deepEqual(steps.map(step=>step.action),['tap','tap','tap','done'])
+  assert.equal(steps[0].planned,2)
+  assert.ok(steps.slice(1,3).every(step=>step.conditional && step.prefetched && step.ref===2))
+  assert.deepEqual((await f.log()).filter(row=>row.history!=null).map(row=>row.history),[0,3])
+  assert.equal(s.taps,3)
+  assert.equal(uiTree.reads,s.calls.filter(c=>c==='ui-tree').length)
+  assert.ok(uiTree.cacheHits>=1 && uiTree.patches>=3 && uiTree.reusedNodes>=3)
+  assert.equal(steps.at(-1).plannerSession.previewFrames,0)
+})
+
+test('后续条件顺序与用户原文不符时首个点击也不执行',streaming,async t=>{
+  const f=await setup(t,'pipeline')
+  f.state.streamUrl=await feed(t,'mpjpeg',()=>0)
+  f.state.roots=()=>[{label:'标题'},{label:'直播间'}]
+  const out=await askExit(f,3,'live','点击「直播间」，点击「详情」，点击「商品」','--allow-screen','--allow-ui','--allow-actions')
+  assert.equal(out.reason,'condition_not_authorized')
+  assert.equal(f.state.taps,0)
+})
+
+test('等待设备回执时仍向同一规划会话推送最新画面',streaming,async t=>{
+  const f=await setup(t,'task')
+  f.state.streamUrl=await feed(t,'mpjpeg',()=>Number(f.state.taps>0))
+  let during
+  f.state.onTap=async()=>{
+    await new Promise(resolve=>setTimeout(resolve,1500))
+    during=await f.log()
+  }
+  const out=await f.call('live','打开详情','--allow-screen','--allow-ui','--allow-actions')
+  const {steps}=JSON.parse(await readFile(out.file))
+  assert.equal(during.filter(row=>row.width).length,2)
+  assert.equal(during.filter(row=>row.history!=null).length,1)
+  assert.equal(steps.at(-1).plannerSession.previewFrames,1)
+  assert.equal(f.state.taps,1)
+})

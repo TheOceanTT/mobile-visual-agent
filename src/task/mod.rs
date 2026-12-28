@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use tokio::time::{Duration, Instant, sleep};
 
-static RISK: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static RISK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new("(?i)删除|抹掉|重置|移除|付款|购买|支付|订阅|发送|发布|提交|安装|授予|允许|退出登录|注销|确认订单|呼叫|转账|共享|分享|delete|erase|reset|remove|purchase|pay|subscribe|send|post|submit|install|allow|sign.?out|transfer|share|call").unwrap()
 });
 static HIDDEN: LazyLock<Regex> =
@@ -123,7 +123,7 @@ struct Snapshot {
     image: std::sync::Arc<image::RgbaImage>,
 }
 async fn observe(driver: &mut Driver, app: &str, arm: bool) -> Result<Snapshot> {
-    let before = page(driver, app).await?;
+    let before = visible(driver.locate_nodes(app).await?);
     let (bytes, image) = if driver.live.is_some() {
         let regions = arm.then(|| {
             before
@@ -315,7 +315,8 @@ impl Task<'_> {
         s: &Snapshot,
         tracking: Option<&Tracking>,
         bases: &mut Baselines,
-    ) -> Result<()> {
+        next: Option<&Condition>,
+    ) -> Result<Option<condition::Ready>> {
         let visual = self.checks.and_then(|c| c.visual);
         if let Some(spec) = tracking {
             let rect = exec.current.frame.context("invalid_bounds")?;
@@ -337,7 +338,7 @@ impl Task<'_> {
                 &mut |_| Ok(()),
             )
             .await?;
-            return Ok(());
+            return Ok(None);
         }
         let node = exec.current;
         if matches!(visual, Some(Visual::Reversion | Visual::White)) {
@@ -367,7 +368,7 @@ impl Task<'_> {
         }
         if matches!(exec.action, Action::Type { .. }) {
             exec.driver.nodes(self.app).await?;
-            return Ok(());
+            return Ok(None);
         }
         let d = exec.driver;
         let start = Instant::now();
@@ -378,6 +379,7 @@ impl Task<'_> {
             }
             let seq = d.live.as_ref().map(|l| l.seq());
 
+            let revision = d.live.as_ref().map(|live| live.revision()).transpose()?;
             let after = page(d, self.app).await?;
             let changed = if matches!(exec.action, Action::Swipe { .. } | Action::Scroll { .. }) {
                 !after.same_layout(&s.page)
@@ -387,7 +389,14 @@ impl Task<'_> {
             if let (Some(live), Some(seq)) = (&d.live, seq) {
                 if changed && !after.items.is_empty() {
                     if previous.as_ref().is_some_and(|p| p.same_layout(&after)) {
-                        return Ok(());
+                        // 在确认上一动作的同一份稳定页面中定位下一步，派发前仍重新检查目标。
+                        if let Some(next) = next
+                            && let Some(rev) = revision
+                            && live.revision()? == rev
+                        {
+                            return next.prepare(after, rev);
+                        }
+                        return Ok(None);
                     }
                     previous = Some(after);
                 } else {
@@ -397,7 +406,7 @@ impl Task<'_> {
             } else if !after.items.is_empty() && changed {
                 sleep(Duration::from_millis(300)).await;
                 if page(d, self.app).await?.same_layout(&after) {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -426,18 +435,10 @@ impl Task<'_> {
         } else {
             None
         };
-        let Progress {
-            history,
-            bases,
-            review,
-            readings,
-            opened,
-            parent,
-        } = progress;
-        if self.open && !*opened {
+        if self.open && !progress.opened {
             d.checkpoint().await?;
             d.call("open", json!(self.app)).await?;
-            *opened = true;
+            progress.opened = true;
         }
         // 一次目标独占一个规划连接。插话或接管退出 advance 时同时丢弃排队动作和未读回复。
         let session = if matches!(self.planner, Planner::Gemini) {
@@ -453,10 +454,59 @@ impl Task<'_> {
         } else {
             None
         };
-        let mut queued: Option<Condition> = None;
+        let feed = d
+            .live
+            .as_ref()
+            .filter(|_| self.screen && session.is_some())
+            .map(|live| live.subscribe());
+        let control = d.control().cloned();
+        let work = self.execute(d, report, progress, cmds, session.clone());
+        if let (Some(session), Some(feed)) = (&session, feed) {
+            session.follow(feed, control, work).await?;
+        } else {
+            work.await?;
+        }
+        if let Some(session) = session {
+            let receipt = session.finish().await?;
+            let last = report["steps"]
+                .as_array_mut()
+                .and_then(|steps| steps.last_mut())
+                .context("missing_step")?;
+            last["plannerSession"] = receipt;
+        }
+        Ok(())
+    }
+
+    async fn execute(
+        &self,
+        d: &mut Driver,
+        report: &mut Value,
+        progress: &mut Progress,
+        cmds: Option<Vec<commands::Local<'_>>>,
+        session: Option<Arc<Session>>,
+    ) -> Result<()> {
+        let Progress {
+            history,
+            bases,
+            review,
+            readings,
+            opened: _,
+            parent,
+        } = progress;
+        let mut queued = std::collections::VecDeque::new();
+        let mut ready = None;
+        let mut generation = None;
         while history.len() < 16 {
             if let Some(c) = d.control() {
                 c.wait().await?;
+                let current = c.generation();
+                if generation
+                    .replace(current)
+                    .is_some_and(|old| old != current)
+                {
+                    queued.clear();
+                    ready = None;
+                }
                 c.show("locating", "", None, None);
             }
             let step = crate::report::begin_step(report);
@@ -469,14 +519,14 @@ impl Task<'_> {
                 .and_then(|commands| commands.get(history.len()));
             let pending = match command {
                 Some(cmd) => cmd.condition(self.task)?,
-                None => queued.take(),
+                None => queued.pop_front(),
             };
             let (s, decision, deadline) = if let Some(condition) = pending {
                 condition
-                    .resolve(d, self.app, session.as_deref(), step)
+                    .resolve(d, self.app, session.as_deref(), step, ready.take())
                     .await?
             } else if cmds.is_some() && d.live.is_some() {
-                let current = page(d, self.app).await?;
+                let current = visible(d.locate_nodes(self.app).await?);
                 step["timing"]["captureMs"] = json!(start.elapsed().as_millis());
                 ensure!(!current.items.is_empty(), "no_visible_nodes");
                 let choice = local(command, &current)?;
@@ -510,7 +560,7 @@ impl Task<'_> {
                     );
                     let condition = Condition::parse(decision["condition"].take(), self.task)?;
                     condition
-                        .resolve(d, self.app, session.as_deref(), step)
+                        .resolve(d, self.app, session.as_deref(), step, ready.take())
                         .await?
                 } else {
                     if let Some(raw) = decision.as_object_mut().and_then(|v| v.remove("then")) {
@@ -521,7 +571,21 @@ impl Task<'_> {
                                 && history.len() < 14,
                             "invalid_condition"
                         );
-                        queued = Some(Condition::parse(raw, self.task)?);
+                        let index = decision["ref"]
+                            .as_u64()
+                            .and_then(|i| i.checked_sub(1))
+                            .context("invalid_decision")?
+                            as usize;
+                        let item = s.page.items.get(index).context("invalid_decision")?;
+                        queued = Condition::plan(
+                            raw,
+                            self.task,
+                            history.iter().filter(|h| h["action"] != "wait").count(),
+                            text(&decision, "action"),
+                            text(item, "label"),
+                        )?;
+                        ensure!(history.len() + 1 + queued.len() < 16, "invalid_condition");
+                        step["planned"] = json!(queued.len());
                     }
                     (s, decision, None)
                 }
@@ -544,7 +608,7 @@ impl Task<'_> {
                 }
                 if let Some(c) = d.control() {
                     if validated.operation.is_some() {
-                        c.preview(action, s.page.nodes[i].frame).await?;
+                        step["gate"] = json!(c.preview(action, &s.page.nodes[i]).await?);
                     } else {
                         c.show("checking", action, s.page.nodes[i].frame, None);
                         c.wait().await?;
@@ -566,9 +630,6 @@ impl Task<'_> {
                             })
                         });
                         step["timing"]["totalMs"] = json!(start.elapsed().as_millis());
-                        if let Some(session) = session.as_ref() {
-                            step["plannerSession"] = session.finish().await?;
-                        }
                         step["status"] = json!(if ok { "pass" } else { "fail" });
                         report["status"] = step["status"].clone();
                         if ok && let Some(reason) = review.as_ref() {
@@ -612,10 +673,16 @@ impl Task<'_> {
                             evidence: self.checks.and_then(|c| c.evidence).or(self.evidence),
                         };
                         let outcome = self
-                            .perform(exec, &fresh, validated.watch.as_ref(), bases)
+                            .perform(
+                                exec,
+                                &fresh,
+                                validated.watch.as_ref(),
+                                bases,
+                                queued.front(),
+                            )
                             .await;
                         step["timing"]["responseMs"] = json!(sent.elapsed().as_millis());
-                        outcome?;
+                        ready = outcome?;
                         if validated.watch.is_some() {
                             let status = step["process"]["status"].clone();
                             let reason = step["process"]["reason"].clone();

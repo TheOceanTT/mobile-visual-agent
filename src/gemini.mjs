@@ -41,7 +41,7 @@ const actionParameters = {
       ref: { type: 'INTEGER' }, nth: { type: 'INTEGER' }, text: { type:'STRING' },
       expect: { type: 'STRING', enum: ['changed','restored'] }
     }, required: ['ref'] },
-    then: condition,
+    then: { type: 'ARRAY', items: condition },
     condition
   },
   required: ['action']
@@ -63,7 +63,7 @@ const change = {
 }
 
 let proactive, structured, socket, ready = false, pending = false, result, finished = false
-let nextFrame = 0, videoFrames = 0, timer, previewTimer
+let nextFrame = 0, videoFrames = 0, previewFrames = 0, signals = 0, timer, previewTimer, lastVideo
 function emit(message) {
   process.stdout.write(JSON.stringify(message) + '\n')
 }
@@ -86,6 +86,7 @@ function video(data) {
   if (socket.bufferedAmount > 8 * 1024 * 1024) return fail('gemini_backpressure')
   send({ realtimeInput: { video: { data, mimeType: 'image/png' } } })
   nextFrame = performance.now() + 1000
+  if (proactive) lastVideo = data
   videoFrames++
 }
 
@@ -105,9 +106,9 @@ function sheet(images) {
 
 // 一个视频时隙只保留最新的预览，带帧号的判定请求始终优先。
 function preview(data) {
-  if (timer) return
+  if (timer || proactive && lastVideo === data) return
   clearTimeout(previewTimer)
-  previewTimer = setTimeout(() => video(data), Math.max(0, Math.ceil(nextFrame - performance.now())))
+  previewTimer = setTimeout(() => { video(data); previewFrames++ }, Math.max(0, Math.ceil(nextFrame - performance.now())))
 }
 
 function request(content) {
@@ -148,6 +149,7 @@ function receive(msg) {
     if (proactive && calls?.length === 1 && call.name === change.name && call.id &&
         call.args?.changed === true && Object.keys(call.args).length === 1) {
       send({ toolResponse: { functionResponses: [{ id: call.id, name: change.name, scheduling: 'SILENT', response: { received: true } }] } })
+      signals++
       emit({ changed: true })
       return
     }
@@ -204,7 +206,7 @@ try {
       finished = true
       clearTimeout(previewTimer)
       socket.close(1000)
-      emit({ videoFrames })
+      emit({ videoFrames, previewFrames, signals })
       break
     } else if (message.preview) {
       preview(message.preview)

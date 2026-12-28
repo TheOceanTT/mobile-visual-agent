@@ -10,6 +10,17 @@ pub(super) struct Local<'a> {
     label: &'a str,
 }
 impl Local<'_> {
+    pub(super) fn matches_action(&self, action: &str, label: &str) -> bool {
+        self.watch.is_none()
+            && self.label == label
+            && (self.action == action
+                || self.action == "whenVisible"
+                    && matches!(
+                        (self.argument, action),
+                        (Some("点击"), "tap") | (Some("长按"), "longPress")
+                    ))
+    }
+
     pub fn condition(&self, task: &str) -> Result<Option<Condition>> {
         if self.action != "whenVisible" {
             return Ok(None);
@@ -34,15 +45,7 @@ pub fn validate_commands(task: &str) -> Result<()> {
 
 pub(super) fn parse(task: &str) -> Result<Vec<Local<'_>>> {
     let mut steps: Vec<Local> = vec![];
-    let mut quoted = false;
-    for raw in task.trim().trim_end_matches(['。', '！']).split(|c: char| {
-        match c {
-            '「' => quoted = true,
-            '」' => quoted = false,
-            _ => {}
-        }
-        !quoted && matches!(c, '，' | ',' | '；' | ';' | '。' | '\n')
-    }) {
+    for raw in clauses(task) {
         let mut clause = raw.trim();
         while let Some(t) = ["请", "帮我", "然后", "接着", "再", "最后", "并"]
             .iter()
@@ -300,4 +303,18 @@ pub(super) fn local(cmd: Option<&Local>, page: &Page) -> Result<Value> {
         decision["watch"] = w;
     }
     Ok(decision)
+}
+
+pub(super) fn clauses(task: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    task.trim()
+        .trim_end_matches(['。', '！'])
+        .split(move |c: char| {
+            match c {
+                '「' => quoted = true,
+                '」' => quoted = false,
+                _ => {}
+            }
+            !quoted && matches!(c, '，' | ',' | '；' | ';' | '。' | '\n')
+        })
 }

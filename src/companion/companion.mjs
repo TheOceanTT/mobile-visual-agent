@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id)
 const key = location.hash.slice(1)
-const phases = {finished:'正在整理报告',suspended:'临时任务完成',ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
+const phases = {approval:'等待单次批准',finished:'正在整理报告',suspended:'临时任务完成',ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
 const actions = {tap:'点击', longPress:'长按', scroll:'滚动', swipe:'滑动', type:'输入文字', observe:'持续观察', read:'读取', assert:'断言', done:'核对终态'}
 let state, mode, busy = false, ended = false, decoding = false, latest
 const findings = {normal:'正常', idle:'画面静止', uncertain:'需复核', flicker:'闪烁', stall:'停顿', detached:'脱离底部', jump:'跳动', other:'其他异常'}
@@ -30,6 +30,12 @@ function display(s) {
   $('title').textContent=s.paused?(ready?'准备就绪':'已接管'):(actions[s.action]||phases[s.phase])
   $('detail').textContent=sent?'已派发的动作无法撤回，接管将阻止后续动作。':s.pending?'新指令将在安全节点执行。':s.paused?(ready?'确认设备画面后开始。':'可直接操作手机，继续时会重新核对目标。'):s.interactive?'接管可拦住下一次派发，视频会保持连接。':'连续观察期间可随时结束任务。'
   $('target').dataset.blocked=String(!!s.changed)
+  $('approve').hidden=!s.approval||s.paused||s.pending
+  $('approve').disabled=busy||!!s.changed
+  if(s.approval&&!s.paused){
+    $('gate').textContent='等待批准'
+    $('detail').textContent='请先核对框内目标。批准只对当前动作有效，执行前还会复核画面。'
+  }
   if(s.changed){
     $('gate').textContent='拦截 · 画面已变'
     $('detail').textContent='目标区域发生过变化。旧动作不会派发，可插话改用新指令。'
@@ -136,12 +142,13 @@ async function command(action){
   busy=true
   $('notice').textContent=''
   try {
-    const r=await request(action,['say','temporary','question'].includes(action)?{text:$('text').value}:{})
+    const r=await request(action,action==='approve'?{text:state.approval}:['say','temporary','question'].includes(action)?{text:$('text').value}:{})
     if(r.error)$('notice').textContent='指令未接受 · '+r.error
     else if(['say','temporary','question'].includes(action)){ $('text').value=''; $('notice').textContent=action==='question'?'追问已提交。':'已提交新指令。' }
   } catch { $('notice').textContent='未收到确认，请核对终端状态。' }
   finally { busy=false; if(!ended&&state)display(state) }
 }
+$('approve').onclick=()=>command('approve')
 $('toggle').onclick=()=>command(state.paused?'resume':'pause')
 $('stop').onclick=()=>command('stop')
 $('text').oninput=()=>{if(state)compose()}

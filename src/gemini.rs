@@ -24,6 +24,7 @@ pub fn check_key() -> Result<()> {
 // 每个执行目标独占会话。分流、定位与选区观察隔离，避免把整屏上下文带入局部分析。
 pub struct Session {
     _child: Child,
+    started: tokio::sync::Notify,
     input: Mutex<ChildStdin>,
     output: Mutex<Lines<BufReader<ChildStdout>>>,
 }
@@ -57,6 +58,7 @@ impl Session {
             input: Mutex::new(child.stdin.take().unwrap()),
             output: Mutex::new(BufReader::new(child.stdout.take().unwrap()).lines()),
             _child: child,
+            started: tokio::sync::Notify::new(),
         });
         session
             .send(json!({"system":system, "model":MODEL, "observation":observation,"proactive":proactive,"route":route}))
@@ -109,6 +111,58 @@ impl Session {
         self.send(json!({"preview":preview})).await
     }
 
+    // 第一次通过应用和页面检查、提交决策请求后才开始跟帧。只取最新画面，不积压视频。
+    pub async fn follow(
+        &self,
+        feed: crate::live::Feed,
+        control: Option<crate::companion::Control>,
+        work: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let pump = async {
+            tokio::select! {
+                _=&mut stopped=>return Ok(()),
+                _=self.started.notified()=>{}
+            }
+            let mut previous = feed.latest()?.pixels.clone();
+            loop {
+                tokio::select! {
+                    _=&mut stopped=>return Ok(()),
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{}
+                }
+                if control.as_ref().is_some_and(|c| !c.can_stream()) {
+                    continue;
+                }
+                let frame = feed.latest()?;
+                if Arc::ptr_eq(&frame.pixels, &previous) {
+                    continue;
+                }
+                previous = frame.pixels.clone();
+                self.preview(
+                    previous.clone(),
+                    Rect {
+                        x: 0.,
+                        y: 0.,
+                        width: 1.,
+                        height: 1.,
+                    },
+                )
+                .await?;
+            }
+        };
+        // 等待正在写入的预览完成，避免截断子进程的一行消息，也不能中途丢弃设备回执。
+        let (result, stream): (_, Result<()>) = tokio::join!(
+            async {
+                let result = work.await;
+                drop(stop);
+                result
+            },
+            pump
+        );
+        result?;
+        stream
+    }
+
     pub async fn change(&self) -> Result<()> {
         ensure!(
             self.read().await?["changed"] == true,
@@ -129,6 +183,7 @@ impl Session {
 
     pub async fn request(&self, content: &Value) -> Result<String> {
         self.send(json!({"content":content})).await?;
+        self.started.notify_one();
         let reply = self.response().await?;
         Ok(reply["result"]
             .as_str()

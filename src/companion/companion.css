@@ -39,7 +39,8 @@ aside { display: flex; flex-direction: column; padding: 30px 26px 22px; backgrou
 #gate[data-tone=blocked] { --tone: var(--red) }
 #status h1 { margin: 16px 0 8px; font-size: 27px }
 #detail { min-height: 3.2em; color: var(--dim) }
-#controls { gap: 10px; margin: 22px 0 26px }
+#controls { flex-wrap: wrap; gap: 10px; margin: 22px 0 26px }
+#approve { flex: 1 0 100%; color: var(--amber); border: 1px solid currentColor }
 #toggle { flex: 1; color: #09251f; background: var(--teal) }
 #toggle .play, #stop svg { fill: currentColor }
 #toggle[data-playing=true] .play, #toggle:not([data-playing=true]) .pause { display: none }

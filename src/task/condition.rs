@@ -1,8 +1,9 @@
-use super::{Page, RISK, Snapshot, page};
-use crate::{driver::Driver, gemini::Session, live::Live, visual::Rect};
+use super::{Page, RISK, Snapshot, commands, page};
+use crate::{driver::Driver, gemini::Session, live::Live};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use tokio::time::{Duration, Instant};
 
 #[derive(Deserialize)]
@@ -13,7 +14,61 @@ pub(super) struct Condition {
     timeout_ms: u64,
 }
 
+pub(super) struct Ready {
+    page: Page,
+    index: usize,
+    revision: u64,
+}
+
 impl Condition {
+    pub fn plan(
+        raw: Value,
+        task: &str,
+        offset: usize,
+        action: &str,
+        label: &str,
+    ) -> Result<VecDeque<Self>> {
+        let steps = match raw {
+            Value::Array(items) => items,
+            single => vec![single],
+        };
+        ensure!(
+            (1..=4).contains(&steps.len()) && offset + 1 + steps.len() < 16,
+            "invalid_condition"
+        );
+        let mut queue = VecDeque::new();
+        // 整批授权先于首个动作。只允许用户逐项写出的连续指令，不能跳过中间断言或复用同一句。
+        let mut clauses = commands::clauses(task).skip(offset);
+        let matches = |clause: &str, verb: &str, target: &str| -> Result<()> {
+            let cmds = commands::parse(clause).context("condition_not_authorized")?;
+            ensure!(
+                cmds.len() == 1 && cmds[0].matches_action(verb, target),
+                "condition_not_authorized"
+            );
+            Ok(())
+        };
+        matches(
+            clauses.next().context("condition_not_authorized")?,
+            action,
+            label,
+        )?;
+        for step in steps {
+            let clause = clauses.next().context("condition_not_authorized")?;
+            let c = Self::parse(step, clause)?;
+            matches(clause, &c.action, &c.label)?;
+            queue.push_back(c);
+        }
+        Ok(queue)
+    }
+
+    pub fn prepare(&self, page: Page, revision: u64) -> Result<Option<Ready>> {
+        Ok(self.find(&page)?.map(|index| Ready {
+            page,
+            index,
+            revision,
+        }))
+    }
+
     pub fn parse(raw: Value, task: &str) -> Result<Self> {
         let c: Self = serde_json::from_value(raw).context("invalid_condition")?;
         let verb = match c.action.as_str() {
@@ -64,10 +119,10 @@ impl Condition {
         app: &str,
         session: Option<&Session>,
         step: &mut Value,
+        mut ready: Option<Ready>,
     ) -> Result<(Snapshot, Value, Option<Instant>)> {
         let start = Instant::now();
         let deadline = start + Duration::from_millis(self.timeout_ms);
-        let mut preview_at = Instant::now();
         step["conditional"] = json!(true);
         loop {
             d.checkpoint().await?;
@@ -77,8 +132,18 @@ impl Condition {
             ensure!(Instant::now() < deadline, "condition_timeout");
             let live = d.live.as_ref().context("live_required")?;
             let seq = live.seq();
-            let current = page(d, app).await?;
-            if let Some(i) = self.find(&current)? {
+            let (current, found) = match ready.take() {
+                Some(plan) if live.revision()? == plan.revision => {
+                    step["prefetched"] = json!(true);
+                    (plan.page, Some(plan.index))
+                }
+                _ => {
+                    let current = page(d, app).await?;
+                    let found = self.find(&current)?;
+                    (current, found)
+                }
+            };
+            if let Some(i) = found {
                 step["timing"]["conditionMs"] = json!(start.elapsed().as_millis());
                 let locked = Instant::now();
                 let s = Snapshot::bind(d, current, i).await?;
@@ -87,23 +152,6 @@ impl Condition {
                 return Ok((s, json!({"action":self.action,"ref":i+1}), Some(deadline)));
             }
             let live = d.live.as_ref().unwrap();
-            if let Some(session) = session
-                && Instant::now() >= preview_at
-            {
-                let frame = live.subscribe().latest()?;
-                session
-                    .preview(
-                        frame.pixels.clone(),
-                        Rect {
-                            x: 0.,
-                            y: 0.,
-                            width: 1.,
-                            height: 1.,
-                        },
-                    )
-                    .await?;
-                preview_at = Instant::now() + Duration::from_secs(1);
-            }
             // 真机静屏可能没有下一帧，保留低频读树以发现仅可访问性状态的变化。
             let limit = deadline
                 .saturating_duration_since(Instant::now())

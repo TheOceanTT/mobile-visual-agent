@@ -419,6 +419,7 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
         let Some(mut d) = driver else {
             return outcome;
         };
+        report["uiTree"]=d.tree_stats().await;
         let stream_status = if let Some(live) = d.live.take() {
             report["stream"] = live.describe();
             live.health()

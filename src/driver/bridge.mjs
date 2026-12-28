@@ -16,13 +16,33 @@ export async function serve(input, output, options, finish) {
   const frame = (bytes, written = Date.now()) => send({ frame: encode(bytes), written: Math.round(written) })
   let pending
   let recording = false
+  let previous, revision = 0
+  // 保留一个有序快照，按位置比较完整节点，移动、删除和同名项都以新树为准。
+  async function tree(args) {
+    const current = await driver.tree(signal)
+    if (!args || !Array.isArray(current.nodes)) return current
+    const { nodes, ...metadata } = current
+    const encoded = nodes.map(node => JSON.stringify(node))
+    const base = args.base
+    const update = previous && previous.app === current.app && base === revision
+    const changes = []
+    if (update) {
+      encoded.forEach((value, i) => {
+        if (previous.encoded[i] !== value) changes.push([i, nodes[i]])
+      })
+    }
+    previous = { app: current.app, encoded }
+    revision++
+    if (!update || changes.length === nodes.length) return { ...metadata, revision, nodes }
+    return { ...metadata, revision, patch: { base, len: nodes.length, changes } }
+  }
   const commands = {
     candidates: query => driver.candidates(query, signal),
     foreground: () => driver.foreground(signal),
     probe: () => driver.probe(signal),
     streamUrl: () => driver.streamUrl(signal),
     open: app => driver.open(app, signal),
-    tree: () => driver.tree(signal),
+    tree,
     capture: async () => encode(await driver.capture(signal)),
     perform: ({ frame, ref, operation }) => {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(8000)])

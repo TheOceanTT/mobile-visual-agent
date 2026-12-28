@@ -60,6 +60,8 @@ struct State {
     readings: Option<String>,
     phase: &'static str,
     action: String,
+    approval: Option<String>,
+    generation: u64,
     target: Option<Rect>,
     focus: Option<Rect>,
     error: Option<String>,
@@ -249,10 +251,10 @@ impl Control {
     fn snapshot(&self, gate: &Gate, interactive: bool) -> Result<(Arc<crate::live::Frame>, Value)> {
         let (frame, data) = {
             let s = self.state.lock().unwrap();
-            let guarded = matches!(s.phase, "preview" | "checking" | "planning");
+            let guarded = matches!(s.phase, "approval" | "preview" | "checking" | "planning");
             let (frame, changed) = gate.preview(if guarded { s.target } else { None })?;
             let data = json!({
-                "seq":frame.seq,"phase":s.phase,"action":s.action,"target":s.target,"focus":s.focus,
+                "seq":frame.seq,"phase":s.phase,"action":s.action,"target":s.target,"approval":s.approval,"focus":s.focus,
                 "paused":s.paused,"pending":s.pending.is_some(),"interactive":interactive,
                 "session":s.session,"model":s.model,"temporary":s.temporary,
                 "monitoring":s.monitoring,"answering":s.answering,"event":s.event,"readings":s.readings,
@@ -278,11 +280,27 @@ impl Control {
         );
         match action {
             "stop" => s.stopped = true,
+            "approve" if interactive => {
+                ensure!(
+                    s.phase == "approval"
+                        && !s.paused
+                        && !s.refresh
+                        && s.pending.is_none()
+                        && s.approval.is_some()
+                        && s.approval.as_deref() == text,
+                    "invalid_approval"
+                );
+                s.approval = None;
+            }
             "pause" if interactive => {
+                s.generation += 1;
                 s.paused = true;
                 s.refresh = s.refresh
                     || s.session
-                        && matches!(s.phase, "locating" | "planning" | "preview" | "checking");
+                        && matches!(
+                            s.phase,
+                            "locating" | "planning" | "approval" | "preview" | "checking"
+                        );
             }
             "resume" if interactive || s.phase == "ready" => {
                 ensure!(!s.answering, "question_pending");
@@ -305,10 +323,14 @@ impl Control {
                     .context("question_pending")?;
                 s.answer = None;
                 if s.session {
+                    s.generation += 1;
                     s.answering = true;
                     s.paused = true;
                     s.refresh = s.refresh
-                        || matches!(s.phase, "locating" | "planning" | "preview" | "checking");
+                        || matches!(
+                            s.phase,
+                            "locating" | "planning" | "approval" | "preview" | "checking"
+                        );
                 }
             }
             "temporary" | "say" if interactive => {
@@ -316,7 +338,7 @@ impl Control {
                 ensure!(s.pending.is_none(), "instruction_pending");
                 let task = text.context("invalid_task")?.trim();
                 ensure!(!task.is_empty() && task.len() <= 2048, "invalid_task");
-                s.pending = Some(if action == "temporary" {
+                let instruction = if action == "temporary" {
                     ensure!(s.session && !s.temporary, "temporary_unavailable");
                     if !s.model {
                         validate_commands(task)?;
@@ -325,7 +347,9 @@ impl Control {
                 } else {
                     validate_commands(task)?;
                     Instruction::Replace(task.to_owned())
-                });
+                };
+                s.generation += 1;
+                s.pending = Some(instruction);
                 s.paused = false;
             }
             _ => bail!("invalid_control"),
@@ -343,6 +367,7 @@ impl Control {
         focus: Option<Rect>,
     ) {
         let mut s = self.state.lock().unwrap();
+        s.approval = None;
         s.phase = phase;
         s.readings = None;
         s.action = action.to_owned();
@@ -410,15 +435,59 @@ impl Control {
             self.wake.notified().await;
         }
     }
-    pub async fn preview(&self, action: &str, rect: Option<Rect>) -> Result<()> {
-        self.show("preview", action, rect, None);
-        tokio::select! {
-            e = self.interruption() => return Err(e),
-            _ = sleep(Duration::from_millis(750)) => {}
-        }
+    pub fn can_stream(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        !s.paused && !s.stopped && !s.refresh && s.pending.is_none() && s.error.is_none()
+    }
+    pub fn generation(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
+    pub async fn preview(&self, action: &str, node: &crate::driver::Node) -> Result<&'static str> {
+        let label = node.label("label");
+        let id = node.label("identifier");
+        let approval = action == "type" || crate::task::RISK.is_match(&format!("{label} {id}"));
+        let fast = matches!(action, "scroll" | "swipe")
+            || action == "tap"
+                && ([label, id].iter().any(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "back" | "backbutton" | "返回" | "上一级"
+                    )
+                }) || [node.label("kind"), node.label("role")]
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case("tab")));
+        self.show("checking", action, node.frame, None);
+        let gate = if approval {
+            {
+                let mut s = self.state.lock().unwrap();
+                s.phase = "approval";
+                s.approval = Some(uuid::Uuid::new_v4().to_string());
+            }
+            loop {
+                {
+                    let mut s = self.state.lock().unwrap();
+                    Self::check(&mut s)?;
+                    if s.approval.is_none() {
+                        break;
+                    }
+                }
+                self.wake.notified().await;
+            }
+            "approval"
+        } else if fast {
+            "fast"
+        } else {
+            self.phase("preview");
+            tokio::select! {
+                e = self.interruption() => return Err(e),
+                _ = sleep(Duration::from_millis(750)) => {}
+            }
+            "preview"
+        };
         self.wait().await?;
         self.phase("checking");
-        Ok(())
+        Ok(gate)
     }
     // 与接管请求共用同一把锁，明确区分尚可阻止的动作和已经交给设备的动作。
     pub fn commit(&self) -> Result<()> {

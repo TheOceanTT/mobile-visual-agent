@@ -82,6 +82,7 @@ if (r.steps.length) {
       ['总耗时',Number.isFinite(elapsed)?(elapsed/1000).toFixed(1):'—','秒']
     ])
   }
+  if (r.uiTree) add($('steps'),'small',`读树 ${r.uiTree.reads} 次 · 定位缓存命中 ${r.uiTree.cacheHits} 次 · 增量更新 ${r.uiTree.patches} 次 · 复用 ${r.uiTree.reusedNodes} 个节点`)
   for (const [i,s] of r.steps.entries()) {
     const step = add($('steps'),'div','','step '+s.status)
     const row = add(step,'div','','row')
@@ -92,6 +93,10 @@ if (r.steps.length) {
     if (s.timing) {
       const labels = {captureMs:'采集', decisionMs:'决策', conditionMs:'条件处理', settleMs:'稳定检查', dispatchMs:'派发时刻 +', ackMs:'回执', responseMs:'结果确认', totalMs:'总计'}
       const times = Object.entries(labels).filter(([k]) => s.timing[k] != null).map(([k,label]) => label+' '+s.timing[k]+' ms')
+      if (s.planned) times.unshift('预排 '+s.planned+' 步')
+      if (s.prefetched) times.unshift('复用上一页定位')
+      if (s.gate) times.unshift({fast:'快速复核',preview:'动作预告',approval:'单次批准'}[s.gate])
+      if (s.plannerSession) times.push('规划视频 '+s.plannerSession.videoFrames+' 帧（含主动预览 '+s.plannerSession.previewFrames+' 帧）')
       if (s.proactive) times.unshift('模型提示变化')
       add(step,'small',times.join(' · '))
     }

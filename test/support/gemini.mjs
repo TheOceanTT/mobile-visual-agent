@@ -51,13 +51,17 @@ globalThis.WebSocket = class {
     }
     let result
     if (this.system.includes('分流')) {
-      result = ['task','condition'].includes(scenario) ? { kind: 'task' } : { kind: 'observe', seconds: 3 }
+      result = ['task','condition','pipeline'].includes(scenario) ? { kind: 'task' } : { kind: 'observe', seconds: 3 }
     } else if (this.system.includes('定位要持续观察')) {
       result = { state: 'ready', region: { x: 0, y: 0.25, width: 1, height: 0.5 } }
     } else if (this.system.includes('单应用测试助手')) {
       const input = JSON.parse(realtimeInput.text)
       record({ history: input.history.length })
       result = { action: input.history.length ? 'done' : 'tap', ref: 1 }
+      if (scenario === 'pipeline') {
+        result.ref = 2
+        if (!input.history.length) result.then = ['商品','详情'].map(label=>({action:'tap',label,timeoutMs:3000}))
+      }
       if (scenario === 'condition' && !input.history.length) {
         this.waiting = true
         result.then = { action: 'longPress', label: '消息', timeoutMs: 4000 }

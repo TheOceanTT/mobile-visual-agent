@@ -1,3 +1,4 @@
+mod tree;
 use crate::{
     live::Live,
     visual::{Rect, decode, now},
@@ -55,6 +56,7 @@ impl Node {
 }
 
 struct Wire {
+    trees: tree::Trees,
     input: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     output: Box<dyn AsyncWrite + Unpin + Send>,
 }
@@ -79,6 +81,9 @@ impl Wire {
         Ok(())
     }
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value> {
+        if matches!(op, "perform" | "open" | "replay") {
+            self.trees.invalidate();
+        }
         self.send(json!({"op":op,"args":args})).await?;
         let mut result = self.receive().await?;
         Ok(result["value"].take())
@@ -120,6 +125,7 @@ impl Driver {
         let output = Box::new(child.stdin.take().unwrap());
         Ok(Self {
             wire: Arc::new(Mutex::new(Wire {
+                trees: Default::default(),
                 input: BufReader::new(input).lines(),
                 output,
             })),
@@ -135,6 +141,7 @@ impl Driver {
         let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(io::stdin());
         Self {
             wire: Arc::new(Mutex::new(Wire {
+                trees: Default::default(),
                 input: BufReader::new(input).lines(),
                 output: Box::new(io::stdout()),
             })),
@@ -221,13 +228,6 @@ impl Driver {
             "failed" => bail!("{}", text(&cleanup, "cleanupError")),
             _ => bail!("argent_release_unconfirmed"),
         }
-    }
-    pub async fn nodes(&self, app: &str) -> Result<Vec<Node>> {
-        let mut tree = self.call("tree", Value::Null).await?;
-        ensure!(tree["app"] == app, "wrong_foreground");
-        ensure!(tree["alert"] != true, "alert_present");
-        ensure!(tree["truncated"] != true, "truncated_tree");
-        serde_json::from_value(tree["nodes"].take()).context("invalid_tree")
     }
     pub async fn capture(&mut self) -> Result<Vec<u8>> {
         let b = self.call("capture", Value::Null).await?;

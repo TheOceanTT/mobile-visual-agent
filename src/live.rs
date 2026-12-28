@@ -346,6 +346,11 @@ impl Live {
     pub async fn after(&self, seq: u64) -> Result<Arc<Frame>> {
         self.subscribe().after(seq).await
     }
+    pub fn revision(&self) -> Result<u64> {
+        let buffer = self.gate.0.lock().unwrap();
+        buffer.latest()?;
+        Ok(buffer.last_change)
+    }
     pub fn seq(&self) -> u64 {
         self.gate
             .0

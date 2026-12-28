@@ -387,3 +387,56 @@ test('等待条件时接受插话，作废未派发动作', streaming, async t =
   assert.equal(report.steps[0].conditional,true)
   assert.equal(c.state.taps,0)
 })
+
+test('陪看返回动作走快速复核，仍只执行一次',streaming,async t=>{
+  const c=await companion(t,f=>['run','--case',f.path],s=>{
+    s.roots=()=>[{identifier:'go',label:s.taps?'已打开':'返回'}]
+  })
+  await c.command('resume')
+  const report=await c.done(0)
+  assert.equal(report.steps[0].gate,'fast')
+  assert.equal(c.state.taps,1)
+})
+
+test('风险动作等待当前批准，拒绝过期批准和暂停中的提交',streaming,async t=>{
+  const c=await companion(t,f=>['run','--case',f.path],s=>{
+    s.roots=()=>[{identifier:'go',label:s.taps?'已打开':'发送'}]
+  })
+  await c.command('resume')
+  const {approval}=await c.phase('approval')
+  assert.ok(approval)
+  assert.equal((await c.command('approve',{text:'stale'})).error,'invalid_approval')
+  await c.command('pause')
+  assert.equal((await c.command('approve',{text:approval})).error,'invalid_approval')
+  await wait(840)
+  assert.equal(c.state.taps,0)
+  await c.command('resume')
+  assert.ok((await c.command('approve',{text:approval})).ok)
+  const report=await c.done(0)
+  assert.equal(report.steps[0].gate,'approval')
+  assert.ok(!JSON.stringify(report).includes(approval))
+  assert.equal(c.state.taps,1)
+})
+
+test('回执期间接管再继续，原计划作废并保留已经完成的点击',streaming,async t=>{
+  let finishTap
+  const held=new Promise(resolve=>{finishTap=resolve})
+  const c=await companion(t,()=>['run','--app',app,'--task','点击「直播间」，点击「商品」，点击「详情」','--planner','model','--allow-ui'],state=>{
+    state.roots=()=>[{label:state.taps?'商品':'直播间'}]
+    state.onTap=()=>held
+    state.reply=()=>state.taps?{action:'done',ref:1}:{
+      action:'tap',ref:1,then:['商品','详情'].map(label=>({label,action:'tap',timeoutMs:3000}))
+    }
+  })
+  await c.command('resume')
+  await c.phase('sent')
+  await c.command('pause')
+  finishTap()
+  await c.phase('observing')
+  await c.command('resume')
+  const report=await c.done(0)
+  assert.equal(c.state.taps,1)
+  assert.equal(report.steps[0].planned,2)
+  assert.deepEqual(report.steps.map(s=>s.action),['tap','done'])
+  assert.equal(c.state.prompts.length,2)
+})

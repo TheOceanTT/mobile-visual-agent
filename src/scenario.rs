@@ -165,6 +165,13 @@ fn verify_target(initial: &Node, current: &Node) -> Result<()> {
     verify_identity(initial, current)
 }
 
+struct Observation {
+    node: Node,
+    patch: image::RgbaImage,
+    image: std::sync::Arc<image::RgbaImage>,
+    nodes: Vec<Node>,
+}
+
 pub struct ScenarioRun<'a> {
     pub driver: &'a mut Driver,
     pub app: &'a str,
@@ -209,30 +216,26 @@ impl ScenarioRun<'_> {
             }
         }
     }
-    async fn observe(
-        &mut self,
-        sel: &Selector,
-        arm: Option<Rect>,
-    ) -> Result<(
-        Node,
-        image::RgbaImage,
-        std::sync::Arc<image::RgbaImage>,
-        Vec<Node>,
-    )> {
+    async fn observe(&mut self, sel: &Selector, arm: Option<Rect>) -> Result<Observation> {
         let img = self.driver.image(arm.map(|r| vec![r])).await?;
         let nodes = self.driver.nodes(self.app).await?;
         let node = sel.target(&nodes)?;
         let patch = node.frame.unwrap().crop(&img)?;
-        Ok((node, patch, img, nodes))
+        Ok(Observation {
+            node,
+            patch,
+            image: img,
+            nodes,
+        })
     }
-    async fn baseline(&mut self, sel: &Selector, settle: bool) -> Result<(Node, image::RgbaImage)> {
-        let mut target = sel.target(&self.driver.nodes(self.app).await?)?;
+    async fn baseline(&mut self, sel: &Selector, settle: bool) -> Result<Observation> {
+        let mut target = sel.target(&self.driver.locate_nodes(self.app).await?)?;
         if !settle {
-            let (node, patch, ..) = self.observe(sel, target.frame).await?;
+            let observed = self.observe(sel, target.frame).await?;
             if self.driver.live.is_some() {
-                verify_target(&target, &node)?;
+                verify_target(&target, &observed.node)?;
             }
-            return Ok((node, patch));
+            return Ok(observed);
         }
 
         // 仅在锁定基线前允许同一控件移动。模型审批和派发前复核仍使用原基线。
@@ -248,7 +251,8 @@ impl ScenarioRun<'_> {
                 // 真机静止时可能停发，连续流则至少等到下一帧。期间闪回也会被记录。
                 live.settle_frame().await?;
             }
-            let node = sel.target(&self.driver.nodes(self.app).await?)?;
+            let nodes = self.driver.nodes(self.app).await?;
+            let node = sel.target(&nodes)?;
             verify_identity(&target, &node)?;
             ensure!(Instant::now() <= deadline, "stale_target");
             if node.frame == target.frame {
@@ -258,7 +262,12 @@ impl ScenarioRun<'_> {
                     None => previous.as_ref() == Some(&patch),
                 };
                 if stable {
-                    return Ok((node, patch));
+                    return Ok(Observation {
+                        node,
+                        patch,
+                        image,
+                        nodes,
+                    });
                 }
                 previous = Some(patch);
             } else {
@@ -312,10 +321,12 @@ impl ScenarioRun<'_> {
             c.show("settling", action.name(), None, None);
         }
         let start = Instant::now();
-        let (initial, before) = self.baseline(sel, settle).await?;
+        let baseline = self.baseline(sel, settle).await?;
+        let initial = &baseline.node;
+        let before = &baseline.patch;
         step["timing"]["captureMs"] = json!(start.elapsed().as_millis());
         let rect = initial.frame.unwrap();
-        step["before"] = json!(hash(&before));
+        step["before"] = json!(hash(before));
         if !matches!(self.planner, Planner::Local) {
             if let Some(c) = self.driver.control() {
                 c.show("planning", action.name(), Some(rect), None);
@@ -327,7 +338,7 @@ impl ScenarioRun<'_> {
                         .clone()
                         .unwrap_or(serde_json::to_string(sel)?),
                 ),
-                image: Some(png(&before)?),
+                image: Some(png(before)?),
                 turn: 0,
                 session: None,
             };
@@ -339,10 +350,10 @@ impl ScenarioRun<'_> {
                 proposal,
                 |bytes| {
                     step["monitored"] = json!(step["monitored"].as_u64().unwrap() + 1);
-                    ensure!(rect.crop(&decode(bytes)?)? == before, "stale_target");
+                    ensure!(rect.crop(&decode(bytes)?)? == *before, "stale_target");
                     Ok(())
                 },
-                |nodes| verify_target(&initial, &sel.target(&nodes)?),
+                |nodes| verify_target(initial, &sel.target(&nodes)?),
                 self.app,
             )
             .await;
@@ -354,7 +365,7 @@ impl ScenarioRun<'_> {
             ensure!(choice == "tap", "proposal_refused");
         }
         if let Some(c) = self.driver.control() {
-            c.preview(action.name(), Some(rect)).await?;
+            step["gate"] = json!(c.preview(action.name(), initial).await?);
         }
         let watched = spec.watched();
         let record = watched && self.video;
@@ -362,26 +373,44 @@ impl ScenarioRun<'_> {
             self.driver.call("start", Value::Null).await?;
         }
         let result = async {
-            let (current, patch, img, nodes) = self.observe(sel, None).await?;
+            // 本地直连在稳定检查末尾刚读过新树。中间若有模型、人工或录屏等待，则必须再读一次。
+            let recheck;
+            let snapshot = if self.driver.live.is_some()
+                && self.driver.control().is_none()
+                && matches!(self.planner, Planner::Local)
+                && !record
+            {
+                &baseline
+            } else {
+                recheck = self.observe(sel, None).await?;
+                verify_target(initial, &recheck.node)?;
+                &recheck
+            };
             if let Some(live) = &self.driver.live {
                 live.gate.check(rect)?;
             } else {
-                ensure!(before == patch, "stale_target");
+                ensure!(*before == snapshot.patch, "stale_target");
             }
-            verify_target(&initial, &current)?;
-            let mut watch = Watch::new(&before, rect, WatchMode::Reversion);
+            let mut watch = Watch::new(before, rect, WatchMode::Reversion);
             step["timing"]["dispatchMs"] = json!(start.elapsed().as_millis());
             let sent = Instant::now();
             let mut exec = Execution {
                 driver: self.driver,
-                current: &current,
+                current: &snapshot.node,
                 action,
                 step,
                 evidence: self.evidence,
             };
             if let Some(target) = &tracking {
                 target
-                    .run(&mut exec, bases, &img, &nodes, None, publish)
+                    .run(
+                        &mut exec,
+                        bases,
+                        &snapshot.image,
+                        &snapshot.nodes,
+                        None,
+                        publish,
+                    )
                     .await?;
             } else {
                 exec.dispatch(watched.then_some(&mut watch), None, publish)
@@ -401,7 +430,7 @@ impl ScenarioRun<'_> {
                 step["after"] = json!(hash(&after));
                 step["process"] = watch.finish(&after)?;
                 if let Some(dir) = self.evidence {
-                    for (name, img) in [("before", &before), ("after", &after)] {
+                    for (name, img) in [("before", before), ("after", &after)] {
                         std::fs::write(
                             dir.join(format!("{}-{name}.png", step["index"])),
                             png(img)?,
