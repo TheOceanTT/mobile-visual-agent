@@ -56,6 +56,7 @@ impl Node {
 }
 
 struct Wire {
+    pixels_only: bool,
     trees: tree::Trees,
     input: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
     output: Box<dyn AsyncWrite + Unpin + Send>,
@@ -74,6 +75,21 @@ impl Wire {
         Ok(v)
     }
     pub async fn send(&mut self, v: Value) -> Result<()> {
+        if self.pixels_only {
+            ensure!(
+                match v["op"].as_str() {
+                    Some("probe" | "visualForeground" | "streamUrl" | "capture") => true,
+                    Some("perform") =>
+                        v["args"].get("ref").is_none()
+                            && matches!(
+                                v["args"]["operation"]["action"].as_str(),
+                                Some("tap" | "longPress" | "swipe" | "scroll")
+                            ),
+                    _ => false,
+                },
+                "vision_operation_forbidden"
+            );
+        }
         let mut bytes = serde_json::to_vec(&v)?;
         bytes.push(b'\n');
         self.output.write_all(&bytes).await?;
@@ -99,6 +115,9 @@ pub struct Driver {
     pub library: bool,
 }
 impl Driver {
+    pub async fn restrict_to_pixels(&self) {
+        self.wire.lock().await.pixels_only = true;
+    }
     pub fn launch(device: &str, panel: Option<&Path>, dir: &Path, id: &str) -> Result<Self> {
         let mut cmd = Command::new("node");
         cmd.arg(concat!(
@@ -125,6 +144,7 @@ impl Driver {
         let output = Box::new(child.stdin.take().unwrap());
         Ok(Self {
             wire: Arc::new(Mutex::new(Wire {
+                pixels_only: false,
                 trees: Default::default(),
                 input: BufReader::new(input).lines(),
                 output,
@@ -141,6 +161,7 @@ impl Driver {
         let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(io::stdin());
         Self {
             wire: Arc::new(Mutex::new(Wire {
+                pixels_only: false,
                 trees: Default::default(),
                 input: BufReader::new(input).lines(),
                 output: Box::new(io::stdout()),
@@ -236,7 +257,7 @@ impl Driver {
     pub fn control(&self) -> Option<&crate::companion::Control> {
         self.live.as_ref().and_then(Live::control)
     }
-    pub async fn checkpoint(&mut self) -> Result<()> {
+    pub async fn checkpoint(&self) -> Result<()> {
         if let Some(dir) = &self.dir {
             ensure!(!dir.join("stop").try_exists()?, "stop_requested");
         }
@@ -251,9 +272,35 @@ impl Driver {
             self.call("perform", args).await?;
             return Ok(());
         };
+        self.dispatch_at(live, node.frame.context("invalid_bounds")?, args, None)
+            .await
+    }
+
+    pub async fn visual_action(
+        &self,
+        rect: Rect,
+        action: crate::action::Action<'_>,
+        generation: u64,
+    ) -> Result<()> {
+        let live = self.live.as_ref().context("live_required")?;
+        self.dispatch_at(
+            live,
+            rect,
+            json!({"frame":rect,"operation":action}),
+            Some(generation),
+        )
+        .await
+    }
+    async fn dispatch_at(
+        &self,
+        live: &Live,
+        rect: Rect,
+        args: Value,
+        generation: Option<u64>,
+    ) -> Result<()> {
         let gate = live.gate.clone();
         let control = live.control().cloned();
-        let rect = node.frame.context("invalid_bounds")?;
+
         let wire = self.wire.clone();
         let dir = self.dir.clone();
         // 动作通道保持单飞。外层取消会丢弃 JoinSet，不能留下等待派发的点击。
@@ -265,7 +312,7 @@ impl Driver {
             }
             gate.check(rect)?;
             if let Some(c) = &control {
-                c.commit()?;
+                c.commit_at(generation)?;
             }
             port.call("perform", args).await?;
             if let Some(c) = &control {

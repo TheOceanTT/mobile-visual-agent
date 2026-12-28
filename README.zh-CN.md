@@ -1,6 +1,6 @@
 # Mobile Visual Agent
 
-[English](README.md) · **简体中文**　｜　[使用指南](docs/GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md) · [验收记录](docs/VERIFICATION.md)
+[English](README.md) · **简体中文**　｜　[使用指南](docs/GUIDE.zh-CN.md) · [技术参考](docs/REFERENCE.zh-CN.md) · [验收记录](docs/VERIFICATION.md) · [纯视觉回归](docs/GUIDE.zh-CN.md#纯视觉回归)
 
 用自然语言操作手机，实时查看每一步，也能用 Excel 批量回归。即使最终画面正确，报告仍能标出中途闪回的那一帧。
 

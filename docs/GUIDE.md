@@ -80,6 +80,25 @@ The simulator should return to the Settings home screen. The last terminal line 
 - `--expect 通用` independently checks that General is visible at the end. A successful read can still fail this check if navigation ends on the wrong page.
 - `file` points to the report. Open it to inspect the steps or pass the returned `id` to `"$MVA" status "run-id"`.
 
+## Vision-only replay
+
+**Experimental.** Install FFmpeg, set `GEMINI_API_KEY` and the app ID in `APP`, and open the start screen on the test device. For discovery, write one navigation action per clause and specify swipe direction. Replace the sample labels with visible text.
+
+```sh
+"$MVA" live --vision-only --app "$APP" --allow-screen --allow-actions --save-visual-case \
+  'Tap SHOP to open the product list, swipe up once, verify ITEM C and ITEM D appear, tap CLOSE, verify the LIVE page is back'
+```
+
+After a pass, set `CASE` to the printed path to `visual-case.json` (the `visualCase` field with `--json`). Return to the start screen. Replay needs no model key and never falls back to a UI tree.
+
+```sh
+"$MVA" run --live --vision-only --app "$APP" --visual-case "$CASE" --allow-actions
+```
+
+- Discovery sends the full screen, numbered crops and screen-derived text to Gemini Live. Use approved test screens only. Omit `--allow-ui` and unset `MVA_ALLOW_UI`. Replace `--save-visual-case` with `--companion` to approve individual actions and choose whether to save at the end.
+- Cases contain real screen crops. Keep them private and run only trusted files. Replay checks app, platform and video dimensions, relocates targets and verifies the recorded result region in place. It does not verify every field independently. Record again after changes in layout, language, theme or version.
+- Designed for Android with local ADB and iOS simulators. Physical device validation is pending. Use full-screen streams without letterboxing or rotation. Unattended discovery requires unique text recognized by macOS Vision. Other hosts or unlabelled targets require companion approval. Physical iPhones support read-only observation without an app ID. HarmonyOS is unsupported in this mode. Use only for low-risk navigation. No text entry or transactions.
+
 ## Gemini Live
 
 Install FFmpeg and connect a test device. Get a key with [Gemini Live](https://ai.google.dev/gemini-api/docs/live) access from [Google AI Studio](https://aistudio.google.com/apikey). Open a livestream, then run these commands in zsh. The key prompt hides your input.

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="363" viewBox="0 0 1080 363" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif"><rect width="1080" height="363" fill="white"/><defs>
+<marker id="guard0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#466075"/></marker>
+<marker id="guard1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#155eca"/></marker>
+<marker id="guard2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#067767"/></marker>
+<marker id="guard3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ae422c"/></marker>
+</defs>
+<text x="26" y="38" font-size="26" fill="#122b41" font-weight="700" text-anchor="start">直播间里，商品入口被浮层挡住了</text>
+<text x="1052" y="38" font-size="18" fill="#466075" font-weight="500" text-anchor="end">交互示意  /  非实测截图</text>
+<text x="30" y="88" font-size="20" fill="#122b41" font-weight="700" text-anchor="start">① 首帧</text>
+<rect x="30" y="105" width="292" height="176" rx="10" fill="#f4f7fa" stroke="#d7e2ec" stroke-width="1.5"/>
+<rect x="47" y="144" width="105" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="47" y="169" width="174" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="47" y="194" width="87" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="46" y="232" width="159" height="34" rx="15" fill="#fff" stroke="#d7e2ec" stroke-width="1.5"/>
+<text x="61" y="255" font-size="16" fill="#466075" font-weight="500" text-anchor="start">说点什么…</text>
+<rect x="245" y="222" width="64" height="48" rx="7" fill="#dcf6ed" stroke="#067767" stroke-width="2"/>
+<text x="277" y="252" font-size="18" fill="#067767" font-weight="700" text-anchor="middle">商品</text>
+<text x="30" y="322" font-size="19" fill="#466075" font-weight="600" text-anchor="start">记录入口和邻近图标</text>
+<path d="M332 193h42" fill="none" stroke="#466075" stroke-width="2" stroke-dasharray="none"  marker-end="url(#guard0)"/>
+<text x="391" y="88" font-size="20" fill="#122b41" font-weight="700" text-anchor="start">② 等模型期间</text>
+<rect x="391" y="105" width="292" height="176" rx="10" fill="#f4f7fa" stroke="#d7e2ec" stroke-width="1.5"/>
+<rect x="408" y="144" width="105" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="408" y="169" width="174" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="408" y="194" width="87" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="407" y="232" width="159" height="34" rx="15" fill="#fff" stroke="#d7e2ec" stroke-width="1.5"/>
+<text x="422" y="255" font-size="16" fill="#466075" font-weight="500" text-anchor="start">说点什么…</text>
+<path d="M638 235V215" fill="none" stroke="#466075" stroke-width="2" stroke-dasharray="4 3"  marker-end="url(#guard0)"/>
+<rect x="608" y="226" width="60" height="42" rx="7" fill="none" stroke="#bdcddc" stroke-width="1.5"/>
+<rect x="606" y="159" width="64" height="48" rx="7" fill="#dcf6ed" stroke="#067767" stroke-width="2"/>
+<text x="638" y="189" font-size="18" fill="#067767" font-weight="700" text-anchor="middle">商品</text>
+<text x="391" y="322" font-size="19" fill="#466075" font-weight="600" text-anchor="start">追踪到新位置，等局部稳定</text>
+<path d="M693 193h42" fill="none" stroke="#466075" stroke-width="2" stroke-dasharray="none"  marker-end="url(#guard0)"/>
+<text x="752" y="88" font-size="20" fill="#122b41" font-weight="700" text-anchor="start">③ 准备点击</text>
+<rect x="752" y="105" width="292" height="176" rx="10" fill="#f4f7fa" stroke="#d7e2ec" stroke-width="1.5"/>
+<rect x="769" y="144" width="105" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="769" y="169" width="174" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="769" y="194" width="87" height="11" rx="5" fill="#d6e2ea" stroke="none" stroke-width="1.5"/>
+<rect x="768" y="232" width="159" height="34" rx="15" fill="#fff" stroke="#d7e2ec" stroke-width="1.5"/>
+<text x="783" y="255" font-size="16" fill="#466075" font-weight="500" text-anchor="start">说点什么…</text>
+<path d="M999 235V215" fill="none" stroke="#466075" stroke-width="2" stroke-dasharray="4 3"  marker-end="url(#guard0)"/>
+<rect x="969" y="226" width="60" height="42" rx="7" fill="none" stroke="#bdcddc" stroke-width="1.5"/>
+<rect x="967" y="159" width="64" height="48" rx="7" fill="#dcf6ed" stroke="#067767" stroke-width="2"/>
+<text x="999" y="189" font-size="18" fill="#067767" font-weight="700" text-anchor="middle">商品</text>
+<rect x="753" y="158" width="290" height="122" rx="9" fill="#fff3ee" stroke="#eeaf9c" stroke-width="1.5"/>
+<text x="898" y="194" font-size="19" fill="#ae422c" font-weight="650" text-anchor="middle">活动弹层</text>
+<rect x="779" y="213" width="239" height="42" rx="7" fill="#c14b31" stroke="none" stroke-width="1.5"/>
+<text x="898" y="241" font-size="18" fill="white" font-weight="650" text-anchor="middle">立即购买</text>
+<text x="752" y="322" font-size="19" fill="#ae422c" font-weight="600" text-anchor="start">弹层遮挡，作废旧提案</text>
+</svg>

@@ -12,7 +12,7 @@ import { feed, streaming, observeReply } from './support/stream.mjs'
 
 async function companion(t, args, setup, device = fixture) {
   const f = await device(t)
-  f.state.streamUrl = await feed(t, 'mpjpeg', () => f.state.quiet ? undefined : Number(f.state.flash || f.state.taps > 0))
+  f.state.streamUrl ??= await feed(t, 'mpjpeg', () => f.state.quiet ? undefined : Number(f.state.flash || f.state.taps > 0))
   await setup?.(f.state, f)
   const child = spawn(binary, [...args(f), '--device', f.device, '--live', '--companion'], { env:f.env, timeout:15000 })
   t.after(() => { if (child.exitCode === null) child.kill() })
@@ -439,4 +439,35 @@ test('回执期间接管再继续，原计划作废并保留已经完成的点�
   assert.equal(report.steps[0].planned,2)
   assert.deepEqual(report.steps.map(s=>s.action),['tap','done'])
   assert.equal(c.state.prompts.length,2)
+})
+
+test('视觉探索逐步批准，结束时由陪看者决定是否保存裁片', {
+  skip: streaming.skip || (process.platform !== 'darwin' && '需要 macOS Vision')
+}, async t => {
+  const { roomStream } = await import('./support/room.mjs')
+  const c = await companion(t, () => ['live','打开商品，上滑一次，收起列表','--vision-only','--app',app,
+    '--allow-screen','--allow-actions'], async (state, f) => {
+    delete f.env.VISION_URL
+    delete f.env.VISION_MODEL
+    Object.assign(f.env, { GEMINI_API_KEY:'mock-secret', GEMINI_TEST_CASE:'visual', GEMINI_TEST_LOG:f.path+'.log',
+      NODE_OPTIONS:'--import='+new URL('./support/gemini.mjs',import.meta.url).href })
+  }, async t => {
+    const f = await fixture(t)
+    f.state.streamUrl = await roomStream(t, f.state)
+    return f
+  })
+  assert.ok((await c.phase('ready')).vision)
+  await c.command('resume')
+  for (const action of ['tap','swipe','tap']) {
+    const s = await c.phase('approval')
+    assert.equal(s.action, action)
+    assert.ok(s.target && s.approval)
+    assert.ok((await c.command('approve', { text:s.approval })).ok)
+  }
+  await c.phase('saveCase')
+  assert.ok((await c.command('saveCase')).ok)
+  const report = await c.done(0)
+  assert.equal(report.visualCaseSaved,true)
+  assert.equal(report.uiTree.reads,0)
+  assert.equal(c.state.taps,2)
 })

@@ -50,7 +50,23 @@ globalThis.WebSocket = class {
       this.emit({ serverContent: { turnComplete: true } })
     }
     let result
-    if (this.system.includes('分流')) {
+    if(this.tool.parameters.properties.ticket){
+      const input=JSON.parse(realtimeInput.text)
+      record({fields:Object.keys(input)})
+      const mark=[4,3,2][input.completed]
+      const label=input.captions.find(c=>c.mark===mark)?.caption
+      result={ticket:input.ticket,...[
+        {action:'tap',safe:true,label,mark},
+        {action:'swipeUp',safe:true,label,mark,proofMark:3},
+        {action:'tap',safe:true,label,mark,proofMark:3},
+        {action:'done',proofMark:4}
+      ][input.completed]}
+      if(scenario==='wrongTicket') result.ticket='old'
+      if(scenario==='risk') result.label='购买'
+      if(scenario==='earlyDone' && input.completed) result={ticket:input.ticket,action:'done',proofMark:3}
+      if(scenario==='opposite' && input.completed) result.action='swipeDown'
+      if(scenario==='staleProof' && input.completed) result.proofMark=1
+    }else if (this.system.includes('分流')) {
       result = ['task','condition','pipeline'].includes(scenario) ? { kind: 'task' } : { kind: 'observe', seconds: 3 }
     } else if (this.system.includes('定位要持续观察')) {
       result = { state: 'ready', region: { x: 0, y: 0.25, width: 1, height: 0.5 } }

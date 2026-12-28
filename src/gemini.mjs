@@ -56,6 +56,14 @@ const observationParameters = {
   required: ['finding', 'fromSeq', 'toSeq']
 }
 
+const visionParameters = {
+  type:'OBJECT',required:['ticket','action'],
+  properties:{
+    ticket:{type:'STRING'}, action:{type:'STRING',enum:['tap','longPress','swipeUp','swipeDown','swipeLeft','swipeRight','scrollUp','scrollDown','done','fail','stop']},
+    label:{type:'STRING'}, safe:{type:'BOOLEAN'}, mark:{type:'INTEGER',description:'Number printed on the purple badge LEFT of the desired crop in the right-hand contact sheet.'}, proofMark:{type:'INTEGER',description:'Current tag demonstrating the previous result.'}
+  }
+}
+
 const change = {
   name: 'notify_change', behavior: 'NON_BLOCKING',
   description: 'Signal an important screen change while waiting. Never propose or execute an action.',
@@ -168,10 +176,10 @@ function receive(msg) {
   }
 }
 
-function connect({ model, system, observation: observe, proactive: enabled, route }) {
+function connect({ model, system, observation: observe, proactive: enabled, route, vision }) {
   proactive = enabled
   if (enabled) system += "\n仅视频更新没有文本请求时，发现重要变化只能调用 notify_change，否则保持安静。文本请求始终只用 submit_result，以最新 nodes 为准。"
-  const parameters = route ? routeParameters : enabled ? actionParameters : observe ? observationParameters : tool.parameters
+  const parameters = vision ? visionParameters : route ? routeParameters : enabled ? actionParameters : observe ? observationParameters : tool.parameters
   structured = parameters !== tool.parameters
   const format = observe
     ? '把要求的 JSON 对象直接作为 submit_result 的参数，使用本次 window.frames 中的帧号，不要包装在 result 字段内。'

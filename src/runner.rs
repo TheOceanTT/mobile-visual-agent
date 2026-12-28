@@ -44,6 +44,11 @@ impl Options {
         if self.observation.is_some() {
             return Ok(None);
         }
+        if self.vision_only {
+            crate::vision::validate(self, background)?;
+            self.mode = "vision".into();
+            return Ok(None);
+        }
         if self.task.is_some() || self.suite.is_some() {
             ensure!(
                 !background
@@ -121,6 +126,15 @@ impl Options {
         report: &mut Value,
     ) -> Result<Option<Vec<Value>>> {
         let phone = is_physical_ios(&report["capabilities"]);
+        if self.mode == "vision" {
+            ensure!(!phone, "visual_foreground_unsupported");
+            ensure!(
+                report["capabilities"]["automation"] == true,
+                "unsupported_device"
+            );
+            crate::vision::run(self, d, dir, report).await?;
+            return Ok(None);
+        }
         if phone && !matches!(self.mode.as_str(), "probe" | "replay") {
             if let Some(code) = report["capabilities"]["automationError"].as_str() {
                 bail!("{}", code);
@@ -333,6 +347,7 @@ async fn stop_requested(dir: &Path) -> Result<()> {
     Ok(())
 }
 pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
+    let start = tokio::time::Instant::now();
     let case = opts.validate(background)?;
     let worker = env::var("MOBILE_AGENT_CHILD_ID")
         .ok()
@@ -390,6 +405,9 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
         };
         let execute = async {
             if let Some(d) = &driver {
+                if opts.vision_only {
+                    d.restrict_to_pixels().await;
+                }
                 report["capabilities"] = timeout(Duration::from_secs(30), d.call("probe", Value::Null))
                     .await.context("device_discovery_timeout")??;
                 d.progress(&report)?;
@@ -450,13 +468,20 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
     if let Err(e) = &result {
         error(&mut report, e);
     }
+    if opts.vision_only {
+        report["elapsedMs"] = json!(start.elapsed().as_millis());
+    }
     report["finished"] = json!(stamp());
     if opts.suite.is_some() {
         suite::finish(&dir, &mut report)?;
     }
     save(&dir, &report)?;
     let mut out = json!({"id":id,"status":report["status"],"file":dir.join("report.json")});
-    let html = opts.natural
+    if report["visualCaseSaved"] == true {
+        out["visualCase"] = json!(dir.join("visual-case.json"));
+    }
+    let html = opts.vision_only
+        || opts.natural
         || opts.observation.is_some()
         || opts.suite.is_none() && (opts.task.is_some() || opts.case.is_some());
     if html {

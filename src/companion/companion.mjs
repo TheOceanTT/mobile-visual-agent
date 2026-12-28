@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id)
 const key = location.hash.slice(1)
-const phases = {approval:'等待单次批准',finished:'正在整理报告',suspended:'临时任务完成',ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
+const phases = {saveCase:"确认保存",approval:'等待单次批准',finished:'正在整理报告',suspended:'临时任务完成',ready:'等待开始', locating:'定位控件', settling:'等待布局稳定', planning:'模型决策', preview:'动作预告', checking:'复核目标', sent:'等待设备回执', observing:'检查结果'}
 const actions = {tap:'点击', longPress:'长按', scroll:'滚动', swipe:'滑动', type:'输入文字', observe:'持续观察', read:'读取', assert:'断言', done:'核对终态'}
 let state, mode, busy = false, ended = false, decoding = false, latest
 const findings = {normal:'正常', idle:'画面静止', uncertain:'需复核', flicker:'闪烁', stall:'停顿', detached:'脱离底部', jump:'跳动', other:'其他异常'}
@@ -40,6 +40,8 @@ function display(s) {
     $('gate').textContent='拦截 · 画面已变'
     $('detail').textContent='目标区域发生过变化。旧动作不会派发，可插话改用新指令。'
   }
+  if(s.vision&&s.paused&&!ready) $('detail').textContent='已接管。原有视觉计划失效，不会继续派发。'
+  if(s.vision&&s.changed) $('detail').textContent='目标区域发生过变化，请停止并重新开始。'
   if(sent&&s.paused)$('title').textContent='已拦住后续动作'
   $('toggle').hidden=s.phase==='finished'||!s.interactive&&!ready
   $('toggle').dataset.playing=String(!s.paused)
@@ -51,7 +53,10 @@ function display(s) {
   $('toggleLabel').textContent=s.paused?(ready?'开始运行':suspended?'继续原任务':'继续运行'):'暂停并接管'
   $('stop').disabled=false
   $('toggle').disabled=busy||s.answering
-  $('composer').hidden=s.phase==='finished'||!s.interactive&&!s.replay
+  const save=s.phase==='saveCase'
+  $('saveCase').hidden=$('discardCase').hidden=!save||s.paused
+  if(save) $('detail').textContent='用例包含目标和结果区域的图片。请确认这些内容可以保存在本地。'
+  $('composer').hidden=s.vision||s.phase==='finished'||!s.interactive&&!s.replay
   $('modes').hidden=!s.session
   $('monitor').hidden=s.phase==='finished'||!s.session||!s.replay
   $('watch').textContent=s.monitoring?'关闭异常送检':'开启异常送检'
@@ -148,6 +153,8 @@ async function command(action){
   } catch { $('notice').textContent='未收到确认，请核对终端状态。' }
   finally { busy=false; if(!ended&&state)display(state) }
 }
+$('saveCase').onclick=()=>command('saveCase')
+$('discardCase').onclick=()=>command('discardCase')
 $('approve').onclick=()=>command('approve')
 $('toggle').onclick=()=>command(state.paused?'resume':'pause')
 $('stop').onclick=()=>command('stop')

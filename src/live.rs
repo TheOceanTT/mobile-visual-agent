@@ -138,6 +138,20 @@ impl Buffer {
 #[derive(Clone)]
 pub struct Gate(Arc<Mutex<Buffer>>);
 impl Gate {
+    pub fn arm(&self, regions: Vec<Rect>) -> Result<Arc<Frame>> {
+        self.0.lock().unwrap().arm(regions)
+    }
+    pub fn region_changed(&self, rect: Rect) -> Result<bool> {
+        let buffer = self.0.lock().unwrap();
+        let guard = buffer.guard.as_ref().context("missing_observation")?;
+        Ok(guard.regions.iter().any(|(r, changed)| {
+            *changed
+                && r.x < rect.x + rect.width
+                && rect.x < r.x + r.width
+                && r.y < rect.y + rect.height
+                && rect.y < r.y + r.height
+        }))
+    }
     pub fn preview(&self, target: Option<Rect>) -> Result<(Arc<Frame>, Option<bool>)> {
         let buffer = self.0.lock().unwrap();
         let frame = buffer.latest()?.clone();

@@ -11,7 +11,7 @@ $('title').textContent=r.mode==='observe'?'持续观察报告':'操作任务报�
 $('status').textContent=states[r.status]; $('status').style.setProperty('--tone',tone(r.status));
 $('answer').textContent=r.answer;
 if (r.interventions) $('reason').textContent='人工插话 '+r.interventions+' 次 · '+(r.reason || '')
-else if(r.status==='error')$('reason').textContent=r.reason;
+else if(r.status==='error'||(r.vision&&r.reason))$('reason').textContent=r.reason;
 else if(r.summary?.uncoveredEvents>0)$('reason').textContent='另有 '+r.summary.uncoveredEvents+' 个候选事件未取齐对照帧，请结合录像复核。';
 
 const actions = {read:'读取', tap:'点击', longPress:'长按', scroll:'滚动', swipe:'滑动', type:'输入', wait:'等待', done:'结束', assert:'检查'}
@@ -70,15 +70,19 @@ function proofs(row, index) {
   }
 }
 
+if (r.vision) {
+  $('title').textContent='纯视觉 · '+(r.vision.local?'本地回归':'首次探索')
+  add($('steps'),'small','初始化 '+(r.vision.setupMs??'—')+' ms'+(r.visualCaseSaved?' · 已保存 visual-case.json':''))
+}
 if (r.steps.length) {
   $('steps').hidden = false
   add($('steps'),'h2','操作记录')
   if (r.mode !== 'observe') {
-    const elapsed = Date.parse(r.finished) - Date.parse(r.started)
+    const elapsed = r.elapsedMs ?? (Date.parse(r.finished) - Date.parse(r.started))
     metrics([
       ['执行步骤',r.steps.length,'步'],
       ['通过步骤',r.steps.filter(s => s.status === 'pass').length,'步'],
-      ['动作观察帧',r.steps.reduce((n,s) => n+(s.frames ?? 0),0),'帧'],
+      r.vision ? ['模型决策',r.vision.modelTurns,'次'] : ['动作观察帧',r.steps.reduce((n,s) => n+(s.frames ?? 0),0),'帧'],
       ['总耗时',Number.isFinite(elapsed)?(elapsed/1000).toFixed(1):'—','秒']
     ])
   }
@@ -91,8 +95,9 @@ if (r.steps.length) {
     if (s.frames != null) add(row,'small',s.frames+' 帧')
     add(row,'span',states[s.status]||s.status,'tag')
     if (s.timing) {
-      const labels = {captureMs:'采集', decisionMs:'决策', conditionMs:'条件处理', settleMs:'稳定检查', dispatchMs:'派发时刻 +', ackMs:'回执', responseMs:'结果确认', totalMs:'总计'}
+      const labels = {locateMs:'匹配',gateMs:'门禁',frameAgeMs:'帧龄',captureMs:'采集', decisionMs:'决策', conditionMs:'条件处理', settleMs:'稳定检查', dispatchMs:'派发时刻 +', ackMs:'回执', responseMs:'结果确认', totalMs:'总计'}
       const times = Object.entries(labels).filter(([k]) => s.timing[k] != null).map(([k,label]) => label+' '+s.timing[k]+' ms')
+      if (s.proofSeq) times.push('验收帧 #'+s.proofSeq)
       if (s.planned) times.unshift('预排 '+s.planned+' 步')
       if (s.prefetched) times.unshift('复用上一页定位')
       if (s.gate) times.unshift({fast:'快速复核',preview:'动作预告',approval:'单次批准'}[s.gate])

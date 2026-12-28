@@ -33,15 +33,18 @@ pub enum Prompt<'a> {
     Task(&'a str),
     Planning { screen: bool },
     Observation,
+    Vision,
 }
 
 impl Session {
     pub async fn open(prompt: Prompt<'_>) -> Result<Arc<Self>> {
+        let vision = matches!(prompt, Prompt::Vision);
         let route = matches!(prompt, Prompt::Task(crate::ask::ROUTE));
         let proactive = matches!(prompt, Prompt::Planning { screen: true });
         let (system, observation) = match prompt {
             Prompt::Task(system) => (system, false),
             Prompt::Planning { .. } => (include_str!("task/prompt.txt"), false),
+            Prompt::Vision => (crate::vision::plan::PROMPT, false),
             Prompt::Observation => (include_str!("observe/prompt.txt"), true),
         };
         let mut child = Command::new("node")
@@ -61,7 +64,7 @@ impl Session {
             started: tokio::sync::Notify::new(),
         });
         session
-            .send(json!({"system":system, "model":MODEL, "observation":observation,"proactive":proactive,"route":route}))
+            .send(json!({"system":system, "model":MODEL, "observation":observation,"proactive":proactive,"route":route,"vision":vision}))
             .await?;
         let ready = timeout(Duration::from_secs(15), session.read())
             .await

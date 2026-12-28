@@ -1,3 +1,4 @@
+import { androidWindow } from './window.mjs'
 import { isPhone, phoneAvailability, phoneTree, startPhoneStream } from './iphone.mjs'
 import { runnerBurst } from './frames.mjs'
 import { execFile } from 'node:child_process'
@@ -47,7 +48,7 @@ async function previewUrl(device, signal) {
 
 export function argent(device, client = createArgentClient()) {
   let needsRelease = false
-  let phone, stream, availability
+  let phone, stream, availability, platformName
   async function describePhone(signal) {
     if (availability.automationError) throw Error(availability.automationError)
     return phoneTree(await tool('describe', signal, { raw: true }))
@@ -120,6 +121,11 @@ export function argent(device, client = createArgentClient()) {
       if (ready.length > 1) throw Error('ambiguous_device')
       return ready[0].id
     },
+    async visualForeground(signal) {
+      if (platformName === 'android') return androidWindow(device, signal)
+      if (platformName !== 'ios' || phone) throw Error('visual_foreground_unsupported')
+      return tool('foreground-app', signal)
+    },
     async foreground(signal) {
       if (phone) return { bundleId: (await describePhone(signal)).app }
       return tool('foreground-app', signal)
@@ -130,6 +136,7 @@ export function argent(device, client = createArgentClient()) {
       if (matches.length !== 1) throw Error('device_unavailable')
       const [target] = matches
       const { platform, kind, state } = target
+      platformName = platform
       phone = isPhone(target) ? target : undefined
       if (phone) {
         availability = phoneAvailability(phone, listed)

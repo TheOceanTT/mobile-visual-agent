@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="502" viewBox="0 0 1080 502" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif"><rect width="1080" height="502" fill="white"/><defs>
+<marker id="runtime0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#466075"/></marker>
+<marker id="runtime1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#155eca"/></marker>
+<marker id="runtime2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#067767"/></marker>
+<marker id="runtime3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ae422c"/></marker>
+</defs>
+<text x="26" y="39" font-size="26" fill="#122b41" font-weight="700" text-anchor="start">动作就绪时，谁还在等模型？</text>
+<text x="1053" y="39" font-size="18" fill="#466075" font-weight="500" text-anchor="end">目标架构  /  纯视觉模式</text>
+<rect x="25" y="71" width="1030" height="136" rx="12" fill="#f0f6ff" stroke="none" stroke-width="1.5"/>
+<text x="47" y="107" font-size="21" fill="#155eca" font-weight="700" text-anchor="start">模型</text>
+<text x="47" y="137" font-size="17" fill="#466075" font-weight="500" text-anchor="start">按需调用</text>
+<text x="250" y="109" font-size="21" fill="#155eca" font-weight="700" text-anchor="start">读懂任务 + 当前图</text>
+<text x="250" y="142" font-size="18" fill="#466075" font-weight="500" text-anchor="start">识别目标、限定动作范围</text>
+<text x="663" y="109" font-size="21" fill="#155eca" font-weight="700" text-anchor="start">返回目标框和成功条件</text>
+<text x="663" y="142" font-size="18" fill="#466075" font-weight="500" text-anchor="start">附请求编号、画面编号、有效期</text>
+<path d="M494 118H631" fill="none" stroke="#155eca" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime1)"/>
+<path d="M203 286V119H231" fill="none" stroke="#155eca" stroke-width="2" stroke-dasharray="6 6"  marker-end="url(#runtime1)"/>
+<text x="215" y="191" font-size="17" fill="#155eca" font-weight="500" text-anchor="start">首次出现、证据不足或场景改变时送图</text>
+<path d="M791 158V229H554V269" fill="none" stroke="#155eca" stroke-width="2" stroke-dasharray="6 6"  marker-end="url(#runtime1)"/>
+<text x="802" y="192" font-size="17" fill="#155eca" font-weight="500" text-anchor="start">仅提案，无设备权限</text>
+<text x="27" y="252" font-size="20" fill="#067767" font-weight="700" text-anchor="start">本地 Rust</text>
+<rect x="27" y="277" width="149" height="90" rx="8" fill="#effaf7" stroke="#067767" stroke-width="1.5"/>
+<text x="101.5" y="312" font-size="21" fill="#067767" font-weight="700" text-anchor="middle">手机帧流</text>
+<text x="101.5" y="343" font-size="17" fill="#122b41" font-weight="500" text-anchor="middle">保留最新帧</text>
+<path d="M181 322h50" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime2)"/>
+<rect x="239" y="277" width="160" height="90" rx="8" fill="#effaf7" stroke="#067767" stroke-width="1.5"/>
+<text x="319.0" y="312" font-size="21" fill="#067767" font-weight="700" text-anchor="middle">局部追踪</text>
+<text x="319.0" y="343" font-size="17" fill="#122b41" font-weight="500" text-anchor="middle">持续更新位置</text>
+<path d="M404 322h50" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime2)"/>
+<rect x="464" y="277" width="179" height="90" rx="8" fill="#effaf7" stroke="#067767" stroke-width="1.5"/>
+<text x="553.5" y="312" font-size="21" fill="#067767" font-weight="700" text-anchor="middle">动作前复核</text>
+<text x="553.5" y="343" font-size="17" fill="#122b41" font-weight="500" text-anchor="middle">唯一且未遮挡</text>
+<path d="M648 322h50" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime2)"/>
+<rect x="708" y="277" width="128" height="90" rx="8" fill="#effaf7" stroke="#067767" stroke-width="1.5"/>
+<text x="772.0" y="312" font-size="21" fill="#067767" font-weight="700" text-anchor="middle">手势</text>
+<text x="772.0" y="343" font-size="17" fill="#122b41" font-weight="500" text-anchor="middle">单次派发</text>
+<path d="M841 322h50" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime2)"/>
+<rect x="899" y="277" width="154" height="90" rx="8" fill="#effaf7" stroke="#067767" stroke-width="1.5"/>
+<text x="976.0" y="312" font-size="21" fill="#067767" font-weight="700" text-anchor="middle">验收</text>
+<text x="976.0" y="343" font-size="17" fill="#122b41" font-weight="500" text-anchor="middle">独立看结果</text>
+<path d="M975 370V448H318V373" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none"  marker-end="url(#runtime2)"/>
+<text x="646" y="479" font-size="18" fill="#067767" font-weight="600" text-anchor="middle">下一目标有已验证的视觉特征，直接在新帧中找，跳过云端往返</text>
+<path d="M550 370V395H733" fill="none" stroke="#ae422c" stroke-width="2" stroke-dasharray="5 4"  marker-end="url(#runtime3)"/>
+<text x="743" y="402" font-size="18" fill="#ae422c" font-weight="650" text-anchor="start">接管、遮挡或过期时取消</text>
+</svg>

@@ -1,6 +1,6 @@
 # Mobile Visual Agent
 
-**English** · [简体中文](README.zh-CN.md)　|　[Guide](docs/GUIDE.md) · [Reference](docs/REFERENCE.md) · [Verification](docs/VERIFICATION.md)
+**English** · [简体中文](README.zh-CN.md)　|　[Guide](docs/GUIDE.md) · [Reference](docs/REFERENCE.md) · [Verification](docs/VERIFICATION.md) · [Vision-only replay](docs/GUIDE.md#vision-only-replay)
 
 Control a phone with natural language, watch each action live, or run regression tests from Excel. The report can flag a single frame that reverted even when the final screen looks correct.
 

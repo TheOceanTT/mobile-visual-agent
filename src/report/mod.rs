@@ -66,6 +66,9 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
         "samples",
         "summary",
         "uiTree",
+        "vision",
+        "elapsedMs",
+        "visualCaseSaved",
         "windows",
         "replays",
     ] {
@@ -94,7 +97,7 @@ pub fn write(dir: &Path, report: &Value) -> Result<()> {
                     })
                     .collect();
                 json!({
-                    "gate":step["gate"], "planned":step["planned"], "prefetched":step["prefetched"],
+                    "proofSeq":step["proofSeq"],"gate":step["gate"], "planned":step["planned"], "prefetched":step["prefetched"],
                     "plannerSession":step["plannerSession"],
                     "timing":step["timing"], "conditional":step["conditional"], "proactive":step["proactive"],
                     "action":step["action"], "status":step["status"], "temporary":step["temporary"],

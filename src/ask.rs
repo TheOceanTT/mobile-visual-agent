@@ -18,6 +18,12 @@ use tokio::time::timeout;
 pub struct Args {
     /// A single goal. Omit it to type the goal on stdin.
     pub goal: Option<String>,
+    /// Plan directly from video. Never supply an accessibility tree.
+    #[arg(long)]
+    vision_only: bool,
+    /// Keep verified visual templates locally for replay
+    #[arg(long, requires = "vision_only")]
+    save_visual_case: bool,
     #[arg(long)]
     device: Option<String>,
     #[arg(long)]
@@ -129,10 +135,43 @@ pub async fn start(args: Args, gemini: bool) -> Result<u8> {
     } else {
         VisionModel::configured()?
     };
+    if args.vision_only {
+        ensure!(
+            gemini && !allow_ui && !args.video && !args.evidence,
+            "invalid_vision_options"
+        );
+        if actions {
+            ensure!(
+                args.stream_url.is_none() && env::var_os("MVA_STREAM_URL").is_none(),
+                "stream_is_read_only"
+            );
+            return crate::runner::run(
+                Options {
+                    mode: "hybrid".into(),
+                    natural: true,
+                    json_output: args.json || enabled("MVA_JSON"),
+                    app: args.app.or_else(|| env::var("APP").ok()),
+                    device: args.device,
+                    live: true,
+                    vision_only: true,
+                    task: Some(goal.into()),
+                    allow_screen,
+                    allow_actions: true,
+                    companion: args.companion,
+                    save_visual_case: args.save_visual_case,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await;
+        }
+        ensure!(!args.save_visual_case, "action_permission_required");
+    }
     let plan: Plan = infer(&model, ROUTE, goal, None).await?;
     let stream = args.stream_url.or_else(|| env::var("MVA_STREAM_URL").ok());
     ensure!(!args.live || stream.is_none(), "stream_device_conflict");
     let mut opts = Options {
+        vision_only: args.vision_only,
         natural: true,
         companion: args.companion,
         json_output: args.json || enabled("MVA_JSON"),
@@ -317,7 +356,19 @@ pub fn explain(reason: &str) -> &str {
         "input_not_focused" => "请先聚焦唯一的普通输入框。",
         "input_not_authorized" => "输入内容须由用户明确指定，使用输入「草稿」格式。",
         "unsupported_action" => "当前驱动不支持此动作。",
-        "visual_unconfirmed" => "画面证据不足，需要复核。",
+        "visual_foreground_unsupported" => "当前设备无法独立验证前台应用，纯视觉操作已停止。",
+        "visual_app_required" => "请用 --app 指定已打开的测试应用。",
+        "unsupported_visual_goal" => "请把每个操作写成独立短句，并注明滑动方向。",
+        "visual_interrupted" => "已接管，原视觉计划失效。请从当前页面重新开始。",
+        "visual_case_mismatch" => "视觉用例与当前应用、平台或视频尺寸不匹配。",
+        "visual_incomplete" => "模型建议的动作与要求的顺序或方向不符，已停止。",
+        "visual_missing" | "visual_low_contrast" | "visual_ambiguous" => {
+            "无法从画面唯一定位目标，请核对页面和布局。"
+        }
+        "visual_no_change" | "stale_proof" => "没有获得独立且稳定的结果画面，请复核。",
+        "visual_mismatch" | "visual_assertion_failed" => "操作结果与预期画面不符。",
+        "visual_label_mismatch" | "invalid_mark" => "模型选择与画面中的候选不一致，已拦截。",
+        "visual_uncertain" | "visual_unconfirmed" => "画面证据不足，需要复核。",
         "stop_requested" => "已停止。",
         "session_visual_review" => "会话中发现视觉异常或证据不足，请查看报告中的送检和回看记录。",
         "planner_stopped" => "无法安全确定下一步，请具体描述目标。",
@@ -347,6 +398,9 @@ pub fn print_answer(out: &Value) {
     }
     if let Some(code) = out["cleanupError"].as_str() {
         println!("设备清理失败 ({code})");
+    }
+    if let Some(path) = out["visualCase"].as_str() {
+        println!("视觉用例  {path}");
     }
     println!("报告  {}", text(out, "html"));
 }

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="348" viewBox="0 0 1080 348" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Microsoft YaHei,sans-serif"><rect width="1080" height="348" fill="white"/><defs>
+<marker id="trace0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#466075"/></marker>
+<marker id="trace1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#155eca"/></marker>
+<marker id="trace2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#067767"/></marker>
+<marker id="trace3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ae422c"/></marker>
+</defs>
+<text x="26" y="39" font-size="26" fill="#122b41" font-weight="700" text-anchor="start">4 次操作里，读树占了多少时间？</text>
+<text x="1052" y="38" font-size="18" fill="#466075" font-weight="500" text-anchor="end">Android 真机  /  单次成功样本</text>
+<path d="M46.0 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="46.0" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">0 s</text>
+<path d="M195.6969696969697 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="195.6969696969697" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">1 s</text>
+<path d="M345.3939393939394 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="345.3939393939394" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">2 s</text>
+<path d="M495.09090909090907 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="495.09090909090907" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">3 s</text>
+<path d="M644.7878787878788 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="644.7878787878788" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">4 s</text>
+<path d="M794.4848484848485 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="794.4848484848485" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">5 s</text>
+<path d="M944.1818181818181 92V193" fill="none" stroke="#d7e2ec" stroke-width="1.2" stroke-dasharray="4 4" />
+<text x="944.1818181818181" y="81" font-size="17" fill="#466075" font-weight="500" text-anchor="middle">6 s</text>
+<rect x="156.47636363636363" y="115" width="22.75393939393939" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="183.42181818181817" y="115" width="37.873333333333335" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="224.43878787878788" y="115" width="8.383030303030303" height="38" rx="2" fill="#067767" stroke="none" stroke-width="1.5"/>
+<path d="M228.63030303030303 155V184" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none" />
+<circle cx="228.63030303030303" cy="185" r="3.5" fill="#067767"/>
+<text x="228.63030303030303" y="212" font-size="18" fill="#067767" font-weight="650" text-anchor="middle">进入</text>
+<rect x="257.3721212121212" y="115" width="92.21333333333334" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="353.1781818181818" y="115" width="81.58484848484848" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="443.59515151515154" y="115" width="24.700000000000003" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="472.6363636363636" y="115" width="120.65575757575758" height="38" rx="2" fill="#067767" stroke="none" stroke-width="1.5"/>
+<path d="M532.9642424242425 155V184" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none" />
+<circle cx="532.9642424242425" cy="185" r="3.5" fill="#067767"/>
+<text x="532.9642424242425" y="212" font-size="18" fill="#067767" font-weight="650" text-anchor="middle">长按 806 ms</text>
+<rect x="595.3878787878788" y="115" width="55.8369696969697" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="656.9133333333333" y="115" width="25.598181818181814" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="694.4872727272727" y="115" width="26.795757575757577" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="722.78" y="115" width="7.933939393939397" height="38" rx="2" fill="#067767" stroke="none" stroke-width="1.5"/>
+<path d="M726.7469696969697 155V184" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none" />
+<circle cx="726.7469696969697" cy="185" r="3.5" fill="#067767"/>
+<text x="726.7469696969697" y="212" font-size="18" fill="#067767" font-weight="650" text-anchor="middle">收起菜单</text>
+<rect x="738.6478787878788" y="115" width="100.59636363636363" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="843.1363636363636" y="115" width="19.760000000000005" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="867.3872727272727" y="115" width="14.370909090909095" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<rect x="884.7521212121212" y="115" width="8.083636363636366" height="38" rx="2" fill="#067767" stroke="none" stroke-width="1.5"/>
+<path d="M888.7939393939394 155V184" fill="none" stroke="#067767" stroke-width="2" stroke-dasharray="none" />
+<circle cx="888.7939393939394" cy="185" r="3.5" fill="#067767"/>
+<text x="888.7939393939394" y="212" font-size="18" fill="#067767" font-weight="650" text-anchor="middle">返回</text>
+<rect x="917.0866666666667" y="115" width="96.25515151515151" height="38" rx="2" fill="#155eca" stroke="none" stroke-width="1.5"/>
+<text x="46" y="256" font-size="20" fill="#155eca" font-weight="700" text-anchor="start">读树 12 次</text>
+<text x="180" y="256" font-size="20" fill="#155eca" font-weight="650" text-anchor="start">动作前 1,693 ms   +   动作后 2,304 ms   =   3,997 ms</text>
+<text x="1030" y="256" font-size="20" fill="#122b41" font-weight="700" text-anchor="end">全程 6,508 ms</text>
+<path d="M26 280H1054" fill="none" stroke="#d7e2ec" stroke-width="2" stroke-dasharray="none" />
+<text x="28" y="317" font-size="18" fill="#466075" font-weight="500" text-anchor="start">横轴为桥接进程时钟。蓝色为读树，绿色为手势，留白包括转场与其他工作。全程按 CLI 报告计。</text>
+</svg>

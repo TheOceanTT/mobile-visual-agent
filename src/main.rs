@@ -15,6 +15,7 @@ mod scenario;
 mod selector;
 mod suite;
 mod task;
+mod vision;
 mod visual;
 
 use anyhow::{Context, Result, bail};
@@ -68,6 +69,15 @@ enum Action {
 }
 #[derive(Args, Default)]
 struct Options {
+    /// Use pixels only, without UI trees or accessibility descriptions
+    #[arg(long)]
+    vision_only: bool,
+    #[arg(long, requires = "vision_only")]
+    visual_case: Option<PathBuf>,
+    #[arg(long, requires = "vision_only")]
+    allow_actions: bool,
+    #[arg(skip)]
+    save_visual_case: bool,
     #[arg(skip)]
     natural: bool,
     #[arg(skip)]

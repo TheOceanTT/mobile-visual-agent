@@ -47,6 +47,8 @@ enum Instruction {
 
 #[derive(Default)]
 struct State {
+    vision: bool,
+    save: Option<bool>,
     paused: bool,
     stopped: bool,
     pending: Option<Instruction>,
@@ -256,7 +258,7 @@ impl Control {
             let data = json!({
                 "seq":frame.seq,"phase":s.phase,"action":s.action,"target":s.target,"approval":s.approval,"focus":s.focus,
                 "paused":s.paused,"pending":s.pending.is_some(),"interactive":interactive,
-                "session":s.session,"model":s.model,"temporary":s.temporary,
+                "vision":s.vision,"session":s.session,"model":s.model,"temporary":s.temporary,
                 "monitoring":s.monitoring,"answering":s.answering,"event":s.event,"readings":s.readings,
                 "replay":s.replay.is_some(),"answer":s.answer,"changed":changed
             });
@@ -280,6 +282,11 @@ impl Control {
         );
         match action {
             "stop" => s.stopped = true,
+            "saveCase" | "discardCase"
+                if s.vision && s.phase == "saveCase" && s.save.is_none() && !s.paused =>
+            {
+                s.save = Some(action == "saveCase");
+            }
             "approve" if interactive => {
                 ensure!(
                     s.phase == "approval"
@@ -333,7 +340,7 @@ impl Control {
                         );
                 }
             }
-            "temporary" | "say" if interactive => {
+            "temporary" | "say" if interactive && !s.vision => {
                 ensure!(!s.answering, "question_pending");
                 ensure!(s.pending.is_none(), "instruction_pending");
                 let task = text.context("invalid_task")?.trim();
@@ -435,6 +442,22 @@ impl Control {
             self.wake.notified().await;
         }
     }
+    pub fn vision(&self) {
+        self.state.lock().unwrap().vision = true;
+    }
+    pub async fn confirm_save(&self) -> Result<bool> {
+        self.show("saveCase", "", None, None);
+        loop {
+            {
+                let mut s = self.state.lock().unwrap();
+                Self::check(&mut s)?;
+                if let Some(save) = s.save {
+                    return Ok(save);
+                }
+            }
+            self.wake.notified().await;
+        }
+    }
     pub fn can_stream(&self) -> bool {
         let s = self.state.lock().unwrap();
         !s.paused && !s.stopped && !s.refresh && s.pending.is_none() && s.error.is_none()
@@ -457,7 +480,17 @@ impl Control {
                 }) || [node.label("kind"), node.label("role")]
                     .iter()
                     .any(|s| s.eq_ignore_ascii_case("tab")));
-        self.show("checking", action, node.frame, None);
+        self.guard_action(action, node.frame, approval, fast).await
+    }
+
+    pub async fn guard_action(
+        &self,
+        action: &str,
+        frame: Option<Rect>,
+        approval: bool,
+        fast: bool,
+    ) -> Result<&'static str> {
+        self.show("checking", action, frame, None);
         let gate = if approval {
             {
                 let mut s = self.state.lock().unwrap();
@@ -490,9 +523,13 @@ impl Control {
         Ok(gate)
     }
     // 与接管请求共用同一把锁，明确区分尚可阻止的动作和已经交给设备的动作。
-    pub fn commit(&self) -> Result<()> {
+    pub fn commit_at(&self, generation: Option<u64>) -> Result<()> {
         let mut s = self.state.lock().unwrap();
         Self::check(&mut s)?;
+        ensure!(
+            generation.is_none_or(|v| v == s.generation),
+            "visual_interrupted"
+        );
         if s.paused && s.session {
             return Err(Interrupt::Refresh.into());
         }

@@ -80,6 +80,26 @@ mva_run --app com.apple.Preferences \
 - `--expect 通用` 单独核对结束时能否看到「通用」。如果读到了版本但没有回到预期页面，任务仍可能失败。
 - `file` 指向本次报告。想看它点了几次、每一步是否成功，可以打开这个文件，或把输出中的 `id` 传给 `"$MVA" status "运行 ID"`。
 
+## 纯视觉回归
+
+**实验功能。** 安装 FFmpeg，设置 `GEMINI_API_KEY` 和应用包名 `APP`，在测试设备上打开目标页面。首次探索用 Gemini Live，每个动作单独写一个短句，滑动要给方向。把示例中的文字换成实际页面上的内容。
+
+```sh
+"$MVA" live --vision-only --app "$APP" --allow-screen --allow-actions --save-visual-case \
+  '点击 SHOP 打开商品列表，向上滑动商品列表一次，确认出现 ITEM C 和 ITEM D，点击 CLOSE 收起，验证回到 LIVE 页面'
+```
+
+通过后将终端输出的 `visual-case.json` 路径赋给 `CASE`（使用 `--json` 时取 `visualCase`）。回到同一初始页面，以下命令无需模型密钥，也不会回退到读树。
+
+```sh
+"$MVA" run --live --vision-only --app "$APP" --visual-case "$CASE" --allow-actions
+```
+
+- 首次探索会向 Gemini 发送整屏、编号裁片及从画面识别的文字。请仅使用授权测试素材。不要同时传 `--allow-ui` 或设置 `MVA_ALLOW_UI=1`。去掉 `--save-visual-case`、加上 `--companion`，可逐步确认动作并在最后决定是否保存。
+- 用例含实际画面裁片，只运行自己确认过的文件，不要公开。回放核对应用、平台和视频分辨率，重新定位目标，按录制位置核对结果。主题、语言、布局或版本变更后应重新录制。验收依据是选定的结果区域，不能保证画面上每个字段都被逐一核验。
+- 动作入口面向 Android（需要本机 ADB）和 iOS 模拟器，未完成真机验收。请使用全屏、无黑边、方向固定的视频。无人值守探索需要 macOS Vision 识别唯一文字，其他主机或无文字目标需陪看确认。iPhone 真机只支持不指定应用的只读观察，鸿蒙暂不支持此模式。仅用于低风险导航，不支持文字输入和交易。
+- [架构、实验数据与未验证项](VISION-ONLY.zh-CN.md)
+
 ## Gemini Live
 
 准备好 FFmpeg 和测试设备。在 [Google AI Studio](https://aistudio.google.com/apikey) 获取有权使用 [Gemini Live](https://ai.google.dev/gemini-api/docs/live) 的 Key。下面的 zsh 命令会隐藏输入。打开待测直播间后执行。

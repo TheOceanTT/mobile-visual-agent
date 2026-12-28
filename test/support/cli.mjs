@@ -65,6 +65,7 @@ export async function fixture(t) {
     if (method === 'launch-app') state.launchArgs = JSON.parse(body)
     if (['gesture-custom', 'gesture-swipe', 'keyboard'].includes(method)) {
       const args = JSON.parse(body)
+      if (method === 'gesture-swipe') state.onSwipe?.(args)
       ;(state.operations ??= []).push([method, args])
       const data = { 'gesture-custom': { events: 2 }, 'gesture-swipe': { swiped: true }, keyboard: { typed: args.text } }
       return res.end(JSON.stringify({ data: data[method] }))
@@ -77,7 +78,7 @@ export async function fixture(t) {
     const root = { identifier: 'go', label: state.taps ? '已打开' : '打开', type: 'button', frame, children: [] }
     const data = {
       'list-devices': { devices: state.devices ?? [{ udid: device, kind: 'simulator', platform: 'ios', state: 'Booted' }] },
-      'foreground-app': { bundleId: app },
+      'foreground-app': { bundleId: state.foreground ?? app },
       'launch-app': { launched: true, bundleId: app },
       describe: state.description ?? description('  AXButton "' + root.label + '" id="go" (0.1,0.1,0.5,0.5)'),
       'e2e-check': { problems: [] },

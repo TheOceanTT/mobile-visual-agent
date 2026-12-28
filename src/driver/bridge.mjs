@@ -38,6 +38,7 @@ export async function serve(input, output, options, finish) {
   }
   const commands = {
     candidates: query => driver.candidates(query, signal),
+    visualForeground: () => driver.visualForeground(signal),
     foreground: () => driver.foreground(signal),
     probe: () => driver.probe(signal),
     streamUrl: () => driver.streamUrl(signal),

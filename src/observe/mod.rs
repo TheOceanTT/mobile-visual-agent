@@ -143,7 +143,11 @@ impl Settings {
                     }
                 }
                 let url = timeout(Duration::from_secs(seconds), async {
-                    if let Some(app) = &opts.app {
+                    if opts.vision_only
+                        && let Some(app) = &opts.app
+                    {
+                        crate::vision::foreground(driver, app).await?;
+                    } else if let Some(app) = &opts.app {
                         if on_change && opts.allow_navigation && opts.allow_ui {
                             driver.call("open", json!(app)).await?;
                         }
