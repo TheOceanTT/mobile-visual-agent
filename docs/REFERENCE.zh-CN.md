@@ -117,9 +117,11 @@ console.log(result.status)
 
 调用方负责设备独占和产物目录。自定义驱动需实现 `tree(signal)`、`capture(signal)` 和 `tap(frame, signal, ref)`，分别提供标准化节点树、PNG 字节和点击确认。矩形的 `x`、`y`、`width`、`height` 使用相对于屏幕宽高的归一化坐标。执行失败时抛出错误。
 
-原来的 `node cli.mjs`、`node matrix.mjs` 和 [Node.js 库](../index.mjs) 都调用同一个 Rust Release 程序。更新 Rust 源码后，请重新执行 `cargo build --release --locked`。设备适配器和报告目录以构建时的项目目录为准，请保留源码目录。仅复制可执行文件无法操作设备。
+原来的 `node cli.mjs`、`node matrix.mjs` 和 [Node.js 库](../index.mjs) 都调用同一个 Rust Release 程序。更新 Rust 源码后，请重新执行 `cargo build --release --locked`。设备适配器和报告目录以构建时的项目目录为准，请保留源码目录。使用 Argent 时还需要 Node.js 适配器。
 
 ## 运行器与设备驱动
+
+[原生直连](GUIDE.zh-CN.md#原生直连)将采集和动作交给 [Rust 驱动](../src/native/mod.rs)。[几何快照](../src/native/geometry.rs)将归一化区域映射为 scrcpy 视频坐标或 WDA 屏幕点。[推理接口](../src/vision/inference.rs)只返回候选，[运行器](../src/vision/runtime.rs)执行复核和验收。回放跳过推理接口。
 
 | 职责 | 源码 |
 | --- | --- |
@@ -134,6 +136,6 @@ console.log(result.status)
 | 单次报告与测试集页面 | [`report/report.html`](../src/report/report.html) · [`suite/report.html`](../src/suite/report.html) |
 | 报告与 Node.js 接口 | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
-Rust 在本机解码和比对采样帧。连接设备时，Rust 通过标准输入输出与 Node.js 适配器交换控件树、画面和动作，由适配器对接 Argent 或 T3 Device 面板。查看帮助、校验用例和运行 Rust 单元测试无需安装 npm 依赖。
+Rust 在本机解码和比对采样帧。使用 Argent 或面板时，Rust 通过标准输入输出与 Node.js 适配器交换控件树、画面和动作，由适配器对接 Argent 或 T3 Device 面板。查看帮助、校验用例和运行 Rust 单元测试无需安装 npm 依赖。
 
 从仓库根目录运行 `cargo test --locked` 验证 Rust 核心。构建 Release 版本并安装 npm 依赖后，执行 `npm test` 验证命令行、设备适配器和 Node.js 接口。

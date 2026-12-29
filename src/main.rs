@@ -7,6 +7,7 @@ mod gemini;
 mod library;
 mod live;
 mod matrix;
+mod native;
 mod observe;
 mod planner;
 mod report;
@@ -69,12 +70,17 @@ enum Action {
 }
 #[derive(Args, Default)]
 struct Options {
+    /// Native drivers imply live vision-only mode
+    #[arg(long, value_enum, default_value = "argent")]
+    driver: native::DriverKind,
+    #[arg(skip)]
+    provider: vision::Provider,
     /// Use pixels only, without UI trees or accessibility descriptions
     #[arg(long)]
     vision_only: bool,
-    #[arg(long, requires = "vision_only")]
+    #[arg(long)]
     visual_case: Option<PathBuf>,
-    #[arg(long, requires = "vision_only")]
+    #[arg(long)]
     allow_actions: bool,
     #[arg(skip)]
     save_visual_case: bool,

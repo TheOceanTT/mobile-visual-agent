@@ -1,7 +1,11 @@
+mod google;
+mod inference;
 mod intent;
 mod marks;
 pub(crate) mod plan;
 mod runtime;
+use inference::Engine;
+pub use inference::Provider;
 mod target;
 
 use crate::{
@@ -9,7 +13,6 @@ use crate::{
     action::{Action, Direction},
     companion::Companion,
     driver::Driver,
-    gemini::{Prompt, Session},
     live::Live,
     report,
     visual::Rect,
@@ -68,6 +71,8 @@ struct Case {
     app: String,
     platform: String,
     viewport: (u32, u32),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry: Option<crate::native::GeometrySnapshot>,
     steps: Vec<Step>,
 }
 #[derive(Deserialize, Serialize)]
@@ -106,17 +111,25 @@ pub fn validate(o: &Options, background: bool) -> Result<()> {
         "invalid_app"
     );
     if let Some(task) = &o.task {
-        ensure!(
-            !task.trim().is_empty() && task.len() <= 2048,
-            "invalid_task"
-        );
-        ensure!(!intent::forbidden(task), "forbidden_target");
-        intent::actions(task)?;
+        validate_goal(task)?;
     }
     Ok(())
 }
 
+pub(crate) fn validate_goal(task: &str) -> Result<()> {
+    ensure!(
+        !task.trim().is_empty() && task.len() <= 2048,
+        "invalid_task"
+    );
+    ensure!(!intent::forbidden(task), "forbidden_target");
+    intent::actions(task)?;
+    Ok(())
+}
+
 pub async fn foreground(d: &Driver, app: &str) -> Result<()> {
+    if let Some(n) = &d.native {
+        return n.foreground().await;
+    }
     let value = d.call("visualForeground", Value::Null).await?;
     ensure!(value["alertVisible"] != true, "unexpected_alert");
     ensure!(value["bundleId"] == app, "wrong_foreground");
@@ -137,7 +150,8 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
         let case: Case = serde_json::from_slice(&fs::read(path).context("file_read_failed")?)
             .context("invalid_visual_case")?;
         ensure!(
-            case.version == 1
+            case.version == if d.native.is_some() { 2 } else { 1 }
+                && case.geometry.is_some() == d.native.is_some()
                 && case.app == app
                 && case.platform == platform
                 && (1..=16).contains(&case.steps.len()),
@@ -149,13 +163,22 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
     };
     report["vision"] = json!({"local":local.is_some(),"modelTurns":0});
     let start = Instant::now();
+    let native = d.native.is_some();
+    report["vision"]["provider"] = if local.is_some() {
+        json!("offline")
+    } else {
+        json!(o.provider)
+    };
     let open = async {
         if local.is_some() {
             return Ok(None);
         }
-        Ok::<_, anyhow::Error>(Some(Session::open(Prompt::Vision).await?))
+        Ok::<_, anyhow::Error>(Some(Engine::open(o.provider, native).await?))
     };
     let stream = async {
+        if let Some(n) = &mut d.native {
+            return n.stream().await;
+        }
         foreground(d, app).await?;
         let url = d.call("streamUrl", Value::Null).await?;
         Live::start(
@@ -165,11 +188,14 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
         )
         .await
     };
-    let (mut stream, session) = tokio::try_join!(stream, open)?;
+    let (mut stream, mut session) = tokio::try_join!(stream, open)?;
+    if let Some(n) = &d.native {
+        report["vision"]["geometry"] = json!(n.geometry());
+    }
     report["vision"]["setupMs"] = json!(start.elapsed().as_millis());
     if o.companion {
         let companion = Companion::start(stream.gate.clone(), dir, true).await?;
-        companion.control.vision();
+        companion.control.vision(native && local.is_none());
         stream.companion = Some(companion);
     }
     d.live = Some(stream);
@@ -179,14 +205,20 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
     let live = d.live.as_ref().unwrap();
     let image = live.subscribe().latest()?;
     let viewport = image.pixels.dimensions();
-    let rt = runtime::Runtime {
+    let mut rt = runtime::Runtime {
         d,
         live,
         app,
         generation: d.control().map_or(0, |c| c.generation()),
     };
     let result = if let Some(case) = local {
-        ensure!(case.viewport == viewport, "visual_case_mismatch");
+        ensure!(
+            case.viewport == viewport
+                && case
+                    .geometry
+                    .is_none_or(|g| d.native.as_ref().and_then(|n| n.geometry()) == Some(g)),
+            "visual_case_mismatch"
+        );
         let steps = case
             .steps
             .iter()
@@ -202,13 +234,41 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
             .collect::<Result<Vec<_>>>()?;
         rt.replay(steps, report).await.map(|()| vec![])
     } else {
-        rt.explore(
-            session.as_deref().unwrap(),
-            o.task.as_deref().unwrap(),
-            report,
-            o.save_visual_case || o.companion,
-        )
-        .await
+        let mut goal = o.task.clone().unwrap();
+        loop {
+            let outcome = rt
+                .explore(
+                    session.as_mut().unwrap(),
+                    &goal,
+                    report,
+                    (o.save_visual_case || o.companion) && report["vision"]["redirects"].is_null(),
+                )
+                .await;
+            let Some(new) = outcome
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<crate::companion::Redirect>())
+            else {
+                break outcome;
+            };
+            goal = new.0.clone();
+            if let Some(step) = report["steps"]
+                .as_array_mut()
+                .and_then(|steps| steps.last_mut())
+                && step["status"] == "running"
+            {
+                step["status"] = json!("stopped");
+                step["reason"] = json!("operator_redirect");
+            }
+            report["vision"]["redirects"] =
+                json!(report["vision"]["redirects"].as_u64().unwrap_or(0) + 1);
+            let control = d.control().context("companion_disconnected")?;
+            control.show("checking", "", None, None);
+            rt.generation = control.generation();
+            // 被取消的推理可能仍有回复在途。新任务从当前屏幕和独立会话开始。
+            drop(session.take());
+            session = Some(Engine::open(o.provider, native).await?);
+        }
     };
     let steps = match result {
         Ok(s) => s,
@@ -245,6 +305,11 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
     if let Some(session) = session {
         report["vision"]["session"] = session.finish().await?;
     }
+    if !report["vision"]["redirects"].is_null() {
+        report["status"] = json!("review");
+        report["reason"] = json!("operator_redirect");
+        return Ok(());
+    }
     let mut save = o.save_visual_case;
     if let Some(c) = d.control() {
         if !steps.is_empty() && !save {
@@ -254,10 +319,11 @@ pub async fn run(o: &Options, d: &mut Driver, dir: &Path, report: &mut Value) ->
     }
     if save {
         let case = Case {
-            version: 1,
+            version: if native { 2 } else { 1 },
             app: app.to_owned(),
             platform,
             viewport,
+            geometry: d.native.as_ref().and_then(|n| n.geometry()),
             steps,
         };
         let mut file = fs::File::create_new(dir.join("visual-case.json"))?;

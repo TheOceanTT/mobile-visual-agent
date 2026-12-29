@@ -26,6 +26,9 @@ struct Candidate {
 }
 
 pub async fn resolve(opts: &Options, background: bool) -> Result<String> {
+    if opts.driver != crate::native::DriverKind::Argent {
+        return opts.driver.resolve(opts.device.as_deref()).await;
+    }
     if let Some(id) = opts.device.clone().or_else(|| env::var("DEVICE").ok()) {
         ensure!(!id.trim().is_empty(), "device_required");
         return Ok(id);

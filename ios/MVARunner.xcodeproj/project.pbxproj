@@ -1,0 +1,101 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  objectVersion = 56;
+  objects = {
+    A00000000000000000000001 = {
+      isa = PBXProject;
+      buildConfigurationList = A00000000000000000000002;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = en;
+      knownRegions = (en, Base);
+      mainGroup = A00000000000000000000003;
+      productRefGroup = A00000000000000000000004;
+      projectDirPath = "";
+      targets = (A00000000000000000000005);
+    };
+    A00000000000000000000002 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A00000000000000000000006);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Debug;
+    };
+    A00000000000000000000003 = {
+      isa = PBXGroup;
+      children = (
+        A00000000000000000000011, A00000000000000000000012,
+        A00000000000000000000013, A00000000000000000000004,
+      );
+      sourceTree = "<group>";
+    };
+    A00000000000000000000004 = {
+      isa = PBXGroup;
+      name = Products;
+      children = (A00000000000000000000007);
+      sourceTree = "<group>";
+    };
+    A00000000000000000000005 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A00000000000000000000008;
+      buildPhases = (A00000000000000000000009);
+      buildRules = ();
+      dependencies = ();
+      name = MVARunner;
+      productName = MVARunner;
+      productReference = A00000000000000000000007;
+      productType = "com.apple.product-type.bundle.ui-testing";
+    };
+    A00000000000000000000006 = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = {
+        SDKROOT = iphoneos;
+        IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+        SWIFT_VERSION = 6.0;
+        SWIFT_STRICT_CONCURRENCY = complete;
+        SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+        SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+        CLANG_ENABLE_MODULES = YES;
+        ENABLE_TESTABILITY = YES;
+        DEBUG_INFORMATION_FORMAT = dwarf;
+      };
+    };
+    A00000000000000000000007 = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.cfbundle;
+      path = MVARunner.xctest;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    A00000000000000000000008 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A00000000000000000000010);
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Debug;
+    };
+    A00000000000000000000009 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A00000000000000000000021, A00000000000000000000022, A00000000000000000000023);
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A00000000000000000000010 = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = {
+        CODE_SIGN_STYLE = Automatic;
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_BUNDLE_IDENTIFIER = org.mobilevisualagent.MVARunner;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        TARGETED_DEVICE_FAMILY = 1;
+        SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+      };
+    };
+    A00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Runner.swift; sourceTree = "<group>"; };
+    A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Channel.swift; sourceTree = "<group>"; };
+    A00000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screen.swift; sourceTree = "<group>"; };
+    A00000000000000000000021 = {isa = PBXBuildFile; fileRef = A00000000000000000000011; };
+    A00000000000000000000022 = {isa = PBXBuildFile; fileRef = A00000000000000000000012; };
+    A00000000000000000000023 = {isa = PBXBuildFile; fileRef = A00000000000000000000013; };
+  };
+  rootObject = A00000000000000000000001;
+}

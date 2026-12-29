@@ -4,9 +4,9 @@ use super::{
 };
 use crate::{
     driver::Driver,
-    gemini::Session,
     live::{Frame, Live},
     report,
+    vision::inference::Engine,
     visual::{decode, difference, normalize},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -36,7 +36,10 @@ impl Runtime<'_> {
         }
         ensure!(self.live.on_change(), "visual_expired");
         // 静屏可能不会再推帧。只在过期时取一次独立截图，不能把重复旧帧当新证据。
-        let bytes = self.d.call("capture", Value::Null).await?;
+        let bytes = match &self.d.native {
+            Some(n) => n.screen().await?,
+            None => self.d.call("capture", Value::Null).await?,
+        };
         let png = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
             bytes.as_str().context("missing_screenshot")?,
@@ -99,14 +102,20 @@ impl Runtime<'_> {
             step["gate"] = json!(c.guard_action(op.name(), Some(rect), !known, known).await?);
             self.live.gate.check(rect)?;
         }
-        let before = if prefetched {
+        if prefetched {
             self.live.gate.check(rect)?;
-            self.current()?
         } else {
-            self.stable(rect, source, None).await?
-        };
-        self.confirm(rect).await?;
+            self.stable(rect, source, None).await?;
+        }
+        if let Some(n) = &self.d.native {
+            tokio::try_join!(n.validate_geometry(self.live), self.confirm(rect))?;
+        } else {
+            self.confirm(rect).await?;
+        }
         self.d.checkpoint().await?;
+        // 设备检查期间采集仍在推进，验收只能从本次派发边界之后的帧开始。
+        let before = self.current()?;
+        step["beforeSeq"] = json!(before.seq);
         step["timing"]["gateMs"] = json!(start.elapsed().as_millis());
         step["timing"]["frameAgeMs"] = json!(before.instant.elapsed().as_millis());
         step["timing"]["dispatchMs"] = json!(source.instant.elapsed().as_millis());
@@ -179,6 +188,7 @@ impl Runtime<'_> {
             ensure!(proof.matches(&verified.pixels)?, "stale_proof");
             ready = next.map(|rect| (after, rect));
             step["proofSeq"] = json!(verified.seq);
+            step["proofRegion"] = json!(proof.rect());
             step["timing"]["totalMs"] = json!(start.elapsed().as_millis());
             step["status"] = json!("pass");
             self.d.progress(report)?;
@@ -188,11 +198,12 @@ impl Runtime<'_> {
 
     pub async fn explore(
         &self,
-        session: &Session,
+        session: &mut Engine,
         task: &str,
         report: &mut Value,
         save: bool,
     ) -> Result<Vec<Step>> {
+        let offset = report["steps"].as_array().unwrap().len();
         let mut recorded = vec![];
         let mut previous: Option<(Gesture, Rect, Arc<Frame>, Instant)> = None;
         for i in 0..=16 {
@@ -200,7 +211,8 @@ impl Runtime<'_> {
             if let Some(c) = self.d.control() {
                 c.show("planning", "", None, None);
             }
-            report["vision"]["modelTurns"] = json!(i + 1);
+            report["vision"]["modelTurns"] =
+                json!(report["vision"]["modelTurns"].as_u64().unwrap() + 1);
             let turn = plan::decide(
                 self.d,
                 session,
@@ -242,9 +254,10 @@ impl Runtime<'_> {
                         proof: patch,
                     });
                 }
-                let step = &mut report["steps"][i - 1];
+                let step = &mut report["steps"][offset + i - 1];
                 step["status"] = json!("pass");
                 step["proofSeq"] = json!(turn.frame.seq);
+                step["proofRegion"] = json!(proof);
                 step["timing"]["totalMs"] = json!(start.elapsed().as_millis());
                 self.d.progress(report)?;
             }

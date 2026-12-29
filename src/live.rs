@@ -223,6 +223,89 @@ pub fn format(url: &str) -> Result<&'static str> {
 }
 
 impl Live {
+    pub async fn native(mut video: crate::native::Video) -> Result<Self> {
+        let (source, on_change, gap) = match &video {
+            crate::native::Video::Mjpeg(_) => ("wda-mjpeg", false, STALL),
+            // XCTest 的同步长按会暂时占用设备端主线程，不能把该间隔误判为断流。
+            crate::native::Video::XCTest(_) => ("xctest-jpeg", false, Duration::from_secs(3)),
+            #[cfg(feature = "realtime")]
+            crate::native::Video::H264(_) => ("scrcpy-h264", true, STALL),
+        };
+        let state = Arc::new(Mutex::new(Buffer {
+            on_change,
+            ..Default::default()
+        }));
+        let gate = Gate(state.clone());
+        let (events, notices) = watch::channel(0);
+        let task = tokio::spawn(async move {
+            let mut size = None;
+            let error = loop {
+                let next = if on_change && size.is_some() {
+                    video.next().await
+                } else {
+                    match timeout(
+                        if size.is_none() {
+                            Duration::from_secs(8)
+                        } else {
+                            gap
+                        },
+                        video.next(),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => break "stream_stalled",
+                    }
+                };
+                let mut img = match next {
+                    Ok(img) => img,
+                    Err(e) => {
+                        break match e.to_string().as_str() {
+                            "geometry_changed" => "stream_geometry_changed",
+                            "oversize_frame" => "oversize_frame",
+                            "invalid_jpeg" => "invalid_jpeg",
+                            "stream_buffer_overrun" => "stream_buffer_overrun",
+                            "wrong_foreground" => "wrong_foreground",
+                            "unknown_orientation" => "unknown_orientation",
+                            "xctest_protocol" => "xctest_protocol",
+                            _ => "stream_disconnected",
+                        };
+                    }
+                };
+                if *size.get_or_insert(img.dimensions()) != img.dimensions() {
+                    break "stream_geometry_changed";
+                }
+                if img.width() > 640 {
+                    let h = (img.height() as f64 * 640. / img.width() as f64).round() as u32;
+                    img = image::imageops::resize(
+                        &img,
+                        640,
+                        h,
+                        image::imageops::FilterType::Triangle,
+                    );
+                }
+                let Ok(frame) = state.lock().unwrap().push(img) else {
+                    break "stream_geometry_changed";
+                };
+                events.send_replace(frame.seq);
+            };
+            state.lock().unwrap().error = Some(error);
+            events.send_replace(0);
+        });
+        let mut live = Self {
+            gate,
+            companion: None,
+            source,
+            notices,
+            task,
+        };
+        live.notices
+            .changed()
+            .await
+            .context("stream_disconnected")?;
+        live.health()?;
+        Ok(live)
+    }
     pub async fn start(url: &str, phone: bool, android: bool) -> Result<Self> {
         let source = format(url)?;
         let reframe = android && source == "mpjpeg";

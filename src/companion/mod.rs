@@ -7,17 +7,10 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
-    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-    task::JoinHandle,
-    time::sleep,
-};
+use tokio::{task::JoinHandle, time::sleep};
 
 #[derive(Debug)]
 pub struct Redirect(pub String);
@@ -48,6 +41,7 @@ enum Instruction {
 #[derive(Default)]
 struct State {
     vision: bool,
+    replace_visual: bool,
     save: Option<bool>,
     paused: bool,
     stopped: bool,
@@ -85,115 +79,7 @@ impl Drop for Companion {
         self.server.abort();
     }
 }
-impl Companion {
-    pub async fn start(gate: Gate, dir: &Path, interactive: bool) -> Result<Self> {
-        let mut child = Command::new("node")
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/companion/server.mjs"
-            ))
-            .env_remove("GEMINI_API_KEY")
-            .env_remove("VISION_TOKEN")
-            .env_remove("ARGENT_AUTH_TOKEN")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("companion_start_failed")?;
-        let mut input = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut output = child.stdin.take().unwrap();
-        let url = input.next_line().await?.context("companion_start_failed")?;
-        let control = Control::default();
-        {
-            let mut state = control.state.lock().unwrap();
-            state.phase = "ready";
-            state.paused = true;
-        }
-        eprintln!("Companion {url}");
-        let handle = control.clone();
-        let stop = dir.join("stop");
-        let server = tokio::spawn(async move {
-            let serve = async {
-                let mut viewers = false;
-                let mut last_seq = None;
-                let mut last_state = Value::Null;
-                let mut tick = tokio::time::interval(Duration::from_millis(33));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                let mut encoding = tokio::task::JoinSet::new();
-                loop {
-                    // 预览只编码最新一帧，接管指令不会排在图片编码队列后面。
-                    let line = tokio::select! {
-                        biased;
-                        line = input.next_line() => match line? {
-                            Some(line) => line,
-                            None => break,
-                        },
-                        result = encoding.join_next(), if !encoding.is_empty() => {
-                            let (mut data, image): (Value, String) = result.unwrap()??;
-                            last_seq = data["seq"].as_u64();
-                            last_state = data.clone();
-                            data["image"] = json!(image);
-                            send(&mut output, &data).await?;
-                            continue;
-                        }
-                        _ = tick.tick(), if viewers && encoding.is_empty() => {
-                            let (frame, data) = handle.snapshot(&gate, interactive)?;
-                            if Some(frame.seq) != last_seq {
-                                encoding.spawn_blocking(move || -> Result<_> {
-                                    Ok((data, thumbnail(&frame)?))
-                                });
-                            } else if data != last_state {
-                                send(&mut output, &data).await?;
-                                last_state = data;
-                            }
-                            continue;
-                        }
-                    };
-                    let req: Value = serde_json::from_str(&line)?;
-                    let action = req["action"].as_str().context("invalid_control")?;
-                    // 先关闭派发门禁，等本机服务写完 HTTP 回执再唤醒退出路径。
-                    if action == "stopFlushed" && req["request"].is_null() {
-                        std::fs::write(&stop, "")?;
-                        handle.wake.notify_one();
-                        continue;
-                    }
-                    if action == "viewers" && req["request"].is_null() {
-                        viewers = req["active"] == true;
-                        last_seq = None;
-                        continue;
-                    }
-                    let mut reply = if action == "frame" {
-                        handle
-                            .frame(&gate, interactive, req["seq"].as_u64())
-                            .await?
-                    } else {
-                        match handle.command(action, req["text"].as_str(), interactive) {
-                            Ok(()) if action == "stop" => json!({"ok":true,"stopping":true}),
-                            Ok(()) => json!({"ok":true}),
-                            Err(e) => json!({"error":crate::report::reason(&e)}),
-                        }
-                    };
-                    reply["request"] = req["request"].clone();
-                    send(&mut output, &reply).await?;
-                }
-                bail!("companion_disconnected")
-            };
-            let result: Result<()> = serve.await;
-            if let Err(e) = result {
-                handle.state.lock().unwrap().error = Some(crate::report::reason(&e));
-                handle.wake.notify_one();
-            }
-            drop(child);
-        });
-        Ok(Self { control, server })
-    }
-}
-async fn send(output: &mut tokio::process::ChildStdin, data: &Value) -> Result<()> {
-    let mut bytes = serde_json::to_vec(data)?;
-    bytes.push(b'\n');
-    output.write_all(&bytes).await?;
-    Ok(())
-}
+mod server;
 
 fn thumbnail(frame: &crate::live::Frame) -> Result<String> {
     let img = frame.pixels.as_ref();
@@ -258,7 +144,7 @@ impl Control {
             let data = json!({
                 "seq":frame.seq,"phase":s.phase,"action":s.action,"target":s.target,"approval":s.approval,"focus":s.focus,
                 "paused":s.paused,"pending":s.pending.is_some(),"interactive":interactive,
-                "vision":s.vision,"session":s.session,"model":s.model,"temporary":s.temporary,
+                "vision":s.vision,"replaceVisual":s.replace_visual && (s.phase=="planning"||s.approval.is_some()),"session":s.session,"model":s.model,"temporary":s.temporary,
                 "monitoring":s.monitoring,"answering":s.answering,"event":s.event,"readings":s.readings,
                 "replay":s.replay.is_some(),"answer":s.answer,"changed":changed
             });
@@ -339,6 +225,19 @@ impl Control {
                             "locating" | "planning" | "approval" | "preview" | "checking"
                         );
                 }
+            }
+            "say" if interactive && s.replace_visual => {
+                ensure!(
+                    s.phase == "planning" || s.approval.is_some(),
+                    "action_in_progress"
+                );
+                ensure!(s.pending.is_none(), "instruction_pending");
+                let goal = text.context("invalid_task")?.trim();
+                crate::vision::validate_goal(goal)?;
+                s.generation += 1;
+                s.approval = None;
+                s.paused = false;
+                s.pending = Some(Instruction::Replace(goal.to_owned()));
             }
             "temporary" | "say" if interactive && !s.vision => {
                 ensure!(!s.answering, "question_pending");
@@ -442,8 +341,23 @@ impl Control {
             self.wake.notified().await;
         }
     }
-    pub fn vision(&self) {
-        self.state.lock().unwrap().vision = true;
+    pub fn vision(&self, replace: bool) {
+        let mut s = self.state.lock().unwrap();
+        s.vision = true;
+        s.replace_visual = replace;
+    }
+    pub async fn end_planning(&self) -> Result<()> {
+        loop {
+            {
+                let mut s = self.state.lock().unwrap();
+                Self::check(&mut s)?;
+                if !s.paused {
+                    s.phase = "checking";
+                    return Ok(());
+                }
+            }
+            self.wake.notified().await;
+        }
     }
     pub async fn confirm_save(&self) -> Result<bool> {
         self.show("saveCase", "", None, None);

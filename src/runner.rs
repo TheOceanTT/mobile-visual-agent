@@ -32,6 +32,14 @@ pub(crate) fn is_physical_ios(capabilities: &Value) -> bool {
 }
 impl Options {
     fn validate(&mut self, background: bool) -> Result<Option<Scenario>> {
+        if self.driver != crate::native::DriverKind::Argent {
+            self.vision_only = true;
+            self.live = true;
+        }
+        ensure!(
+            self.vision_only || (self.visual_case.is_none() && !self.allow_actions),
+            "invalid_vision_options"
+        );
         if self.companion {
             ensure!(
                 !background && self.panel.is_none() && self.suite.is_none(),
@@ -127,7 +135,10 @@ impl Options {
     ) -> Result<Option<Vec<Value>>> {
         let phone = is_physical_ios(&report["capabilities"]);
         if self.mode == "vision" {
-            ensure!(!phone, "visual_foreground_unsupported");
+            ensure!(
+                !phone || d.native.is_some(),
+                "visual_foreground_unsupported"
+            );
             ensure!(
                 report["capabilities"]["automation"] == true,
                 "unsupported_device"
@@ -359,7 +370,7 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
     let hash = visual::hash(device.as_bytes());
     let mut report = json!({
         "id": id, "status": "queued", "mode": opts.mode, "deviceHash": hash,
-        "driver": if opts.observation.is_some() && opts.stream_url.is_some() {"stream"} else if opts.panel.is_some() {"panel"} else {"argent"},
+        "driver": if opts.driver!=crate::native::DriverKind::Argent {json!(opts.driver)} else if opts.observation.is_some() && opts.stream_url.is_some() {json!("stream")} else if opts.panel.is_some() {json!("panel")} else {json!("argent")},
         "started": stamp(), "steps": [], "released": false
     });
     if let Some(s) = &opts.suite {
@@ -401,14 +412,18 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
         let mut driver = if opts.observation.is_some() && opts.stream_url.is_some() {
             None
         } else {
-            Some(Driver::launch(&device, opts.panel.as_deref(), &dir, &id)?)
+            Some(if opts.driver==crate::native::DriverKind::Argent{
+                Driver::launch(&device, opts.panel.as_deref(), &dir, &id)?
+            }else{
+                Driver::native(crate::native::Device::new(opts.driver,device.clone(),opts.app.clone().context("visual_app_required")?).await?,&dir)
+            })
         };
         let execute = async {
-            if let Some(d) = &driver {
+            if let Some(d) = &mut driver {
                 if opts.vision_only {
                     d.restrict_to_pixels().await;
                 }
-                report["capabilities"] = timeout(Duration::from_secs(30), d.call("probe", Value::Null))
+                report["capabilities"] = timeout(Duration::from_secs(30), async {match d.native.as_mut() {Some(n)=>n.probe().await,None=>d.call("probe", Value::Null).await}})
                     .await.context("device_discovery_timeout")??;
                 d.progress(&report)?;
             }
@@ -418,7 +433,7 @@ pub(crate) async fn run(mut opts: Options, background: bool) -> Result<u8> {
             }
             let d = driver.as_mut().context("driver_required")?;
             let mut seconds = opts.suite.as_ref().map_or(120, |s| s.timeout_secs());
-            if is_physical_ios(&report["capabilities"]) {
+            if d.native.is_none() && is_physical_ios(&report["capabilities"]) {
                 seconds += IPHONE_RUNNER_START_SECS;
                 if opts.live { seconds += IPHONE_STREAM_START_SECS; }
             }

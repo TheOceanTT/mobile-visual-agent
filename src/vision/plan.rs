@@ -1,9 +1,8 @@
 use super::{Gesture, foreground};
 use crate::{
     driver::Driver,
-    gemini::Session,
     live::Frame,
-    planner::image_part,
+    vision::inference::Engine,
     visual::{Rect, png},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -40,7 +39,7 @@ pub(super) struct Turn {
 
 pub(super) async fn decide(
     d: &Driver,
-    session: &Session,
+    session: &mut Engine,
     app: &str,
     task: &str,
     index: usize,
@@ -48,6 +47,15 @@ pub(super) async fn decide(
 ) -> Result<Turn> {
     let live = d.live.as_ref().unwrap();
     let start = Instant::now();
+    // 先等可发送时隙，再取最新帧，避免限速期间积压已经过期的目标。
+    tokio::select! {
+        _=session.ready()=>{},
+        e=live.interruption()=>return Err(e),
+        e=live.failure()=>return Err(e)
+    }
+    if let Some(c) = d.control() {
+        c.wait().await?;
+    }
     foreground(d, app).await?;
     // 回复到达前还不知道目标框。保留分块变化标记，环形缓冲淘汰旧帧后仍能识别遮挡与闪回。
     let tiles = (0..256)
@@ -61,16 +69,16 @@ pub(super) async fn decide(
     let frame = live.gate.arm(tiles)?;
     let ticket = format!("{}-{}", index + 1, frame.seq);
     let pixels = frame.pixels.clone();
-    let (data, marks) = tokio::task::spawn_blocking(move || {
+    let (data, marks, captions) = tokio::task::spawn_blocking(move || {
         let (annotated, marks) = super::marks::annotate(&pixels);
-        Ok::<_, anyhow::Error>((png(&annotated)?, marks))
+        #[cfg(target_os = "macos")]
+        let captions = super::marks::captions(&pixels, &marks)?;
+        #[cfg(not(target_os = "macos"))]
+        let captions = vec![String::new(); marks.len()];
+        Ok::<_, anyhow::Error>((png(&annotated)?, marks, captions))
     })
     .await??;
     ensure!(!marks.is_empty(), "visual_missing");
-    #[cfg(target_os = "macos")]
-    let captions = super::marks::captions(&frame.pixels, &marks).await?;
-    #[cfg(not(target_os = "macos"))]
-    let captions = vec![String::new(); marks.len()];
     let mut labels = vec![];
     for (i, (s, r)) in captions.iter().zip(&marks).enumerate() {
         let changed = match before {
@@ -81,13 +89,39 @@ pub(super) async fn decide(
     }
     let actions = super::intent::actions(task)?;
     let next = actions.get(index).copied().unwrap_or("done");
-    let request = json!([{"type":"text","text":json!({"task":task,"ticket":ticket,"completed":index,"next":next,"captions":labels}).to_string()},image_part(&data)]);
+    let request =
+        json!({"task":task,"ticket":ticket,"completed":index,"next":next,"captions":labels})
+            .to_string();
+    let mut last = frame.seq;
+    let preview = async || {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        if live.revision()? <= last || d.control().is_some_and(|c| !c.can_stream()) {
+            return Ok(None);
+        }
+        let sample = live.subscribe().latest()?;
+        last = sample.seq;
+        let data = tokio::task::spawn_blocking(move || png(&sample.pixels)).await??;
+        foreground(d, app).await?;
+        if d.control().is_some_and(|c| !c.can_stream()) {
+            return Ok(None);
+        }
+        Ok(Some(STANDARD.encode(data)))
+    };
+    if let Some(c) = d.control() {
+        c.wait().await?;
+    }
+    if d.native.is_some() {
+        foreground(d, app).await?;
+    }
     let sent = Instant::now();
     let reply = tokio::select! {
-        result=timeout(Duration::from_secs(12),session.request(&request))=>result.context("decision_timeout")??,
+        result=timeout(Duration::from_secs(12),session.request(&request,&data,preview))=>result.context("decision_timeout")??,
         e=live.interruption()=>return Err(e),
         e=live.failure()=>return Err(e)
     };
+    if let Some(c) = d.control() {
+        c.end_planning().await?;
+    }
     let reply: Reply = serde_json::from_str(&reply).context("invalid_visual_reply")?;
     ensure!(reply.ticket == ticket, "wrong_visual_turn");
     let marked = |i: usize| {

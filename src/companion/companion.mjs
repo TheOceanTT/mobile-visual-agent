@@ -56,7 +56,7 @@ function display(s) {
   const save=s.phase==='saveCase'
   $('saveCase').hidden=$('discardCase').hidden=!save||s.paused
   if(save) $('detail').textContent='用例包含目标和结果区域的图片。请确认这些内容可以保存在本地。'
-  $('composer').hidden=s.vision||s.phase==='finished'||!s.interactive&&!s.replay
+  $('composer').hidden=s.vision&&!s.replaceVisual||s.phase==='finished'||!s.interactive&&!s.replay
   $('modes').hidden=!s.session
   $('monitor').hidden=s.phase==='finished'||!s.session||!s.replay
   $('watch').textContent=s.monitoring?'关闭异常送检':'开启异常送检'
@@ -80,6 +80,10 @@ function compose(){
   $('sendLabel').textContent=question?'请模型回看':temp?'执行临时任务':'替换后续步骤'
   $('hint').textContent=question?(s.answering?'正在回看…':s.answer||'发送问题和最近 5 秒的抽样画面给模型。'):
     temp?(s.model?'使用当前模型。':'使用本地中文指令。')+'完成后暂停，等待你继续原任务。':'执行本地中文指令，放弃原计划，结果标为需复核。'
+  if(s.replaceVisual){
+    $('text').placeholder='例如，打开商品列表，上滑一次'
+    $('hint').textContent='换目标后从当前画面重新规划。原任务标记为需复核，不保存回归用例。'
+  }
   $('send').disabled=busy||s.pending||s.answering||!$('text').value.trim()
 }
 for(const button of document.querySelectorAll('[data-mode]'))button.onclick=()=>{

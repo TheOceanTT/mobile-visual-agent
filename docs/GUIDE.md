@@ -80,6 +80,20 @@ The simulator should return to the Settings home screen. The last terminal line 
 - `--expect 通用` independently checks that General is visible at the end. A successful read can still fail this check if navigation ends on the wrong page.
 - `file` points to the report. Open it to inspect the steps or pass the returned `id` to `"$MVA" status "run-id"`.
 
+## Direct drivers
+
+Build with `cargo build --release --locked --features realtime`. WDA alone works without the feature. Open the start screen and set `APP` to the foreground package or bundle ID.
+
+- **Android** uses `--driver scrcpy`. Install ADB, authorize debugging and pass `--device SERIAL` if multiple devices are online. SkyPhone downloads and verifies scrcpy-server 5.1 on first use. Supply `SKYPHONE_SCRCPY_SERVER` to preinstall it. A stale static stream triggers a screenshot check before input.
+- **iPhone · XCTest** uses [`--driver xctest`](../ios/README.md). The standalone iOS 17+ UI test bundle sends JPEG frames and accepts coordinate gestures on one authenticated loopback connection. Keep the target app in the foreground.
+- **iPhone · WDA** uses `--driver wda`. Sign and start a dedicated [WebDriverAgent](https://github.com/appium/WebDriverAgent) instance. Forward both control and MJPEG from the same device. Defaults are `MVA_WDA_URL=http://127.0.0.1:8100` and `MVA_WDA_MJPEG_URL=http://127.0.0.1:9100`. Change both endpoints to switch phones. Omit `--device`. Startup checks the stream against a screenshot. Identical screens cannot prove device identity.
+- **Inference** defaults to `--provider gemini` with `GEMINI_API_KEY`. It shares numbered full screens and labels with Gemini Live and samples changed frames at most once per second during inference. For an image-capable Chat Completions endpoint, use `--provider compatible` with `VISION_URL`, `VISION_MODEL` and optionally `VISION_TOKEN`. HTTP sends one decision image per turn. Use authorized screens only.
+- **Takeover** in the [quick start](../README.md) lets you replace a goal during planning or approval. Previous approvals expire. Dispatched actions cannot be undone. The new goal starts from the current screen. Redirected runs require review and never save a baseline. Unattended discovery with `--save-visual-case` in place of `--companion` requires unique text recognized by macOS Vision.
+- **Replay** binds native v2 cases to the app, platform, video size, input size and rotation. Record again after geometry changes. Replay needs no model, screen uploads or UI tree. Store crops privately and use trusted cases only. Use full-screen, uncropped video for low-risk taps, holds and swipes.
+- **Verification** records before/after frame numbers, driver receipts and timings in HTML and regions in JSON. Replay requires a changed, stable matching result region even when the driver acknowledges the gesture. Verification covers only the chosen region. Exit codes are pass 0, fail 1, review 2, error 3 and stopped 4.
+
+The following Argent flow retains v1 cases. Record and replay with the same driver family.
+
 ## Vision-only replay
 
 **Experimental.** Install FFmpeg, set `GEMINI_API_KEY` and the app ID in `APP`, and open the start screen on the test device. For discovery, write one navigation action per clause and specify swipe direction. Replace the sample labels with visible text.

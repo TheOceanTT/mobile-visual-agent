@@ -117,9 +117,11 @@ console.log(result.status)
 
 Library callers manage exclusive device access and artifact directories. A custom driver supplies `tree(signal)`, `capture(signal)` and `tap(frame, signal, ref)` for normalized nodes, PNG bytes and tap confirmation. Use normalized screen coordinates for `x`, `y`, `width` and `height`. Throw on failure.
 
-The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](../index.mjs) use the same Rust release binary. Rebuild with `cargo build --release --locked` after changing Rust code. Keep the checkout in place. The device adapter and report directory are resolved relative to the build-time project root. Copying the executable alone is insufficient for device runs.
+The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](../index.mjs) use the same Rust release binary. Rebuild with `cargo build --release --locked` after changing Rust code. Keep the checkout in place. The device adapter and report directory are resolved relative to the build-time project root. Argent requires the Node.js adapter.
 
 ## Runtime and drivers
+
+[Direct drivers](GUIDE.md#direct-drivers) use [Rust transports](../src/native/mod.rs). A [geometry snapshot](../src/native/geometry.rs) maps normalized regions to scrcpy pixels or WDA points. [Inference](../src/vision/inference.rs) proposes actions. The [runtime](../src/vision/runtime.rs) checks and verifies them. Replay bypasses inference.
 
 | Responsibility | Source |
 | --- | --- |
@@ -134,6 +136,6 @@ The existing `node cli.mjs`, `node matrix.mjs` and [Node.js API](../index.mjs) u
 | Run and suite pages | [`report/report.html`](../src/report/report.html) · [`suite/report.html`](../src/suite/report.html) |
 | Reports and Node.js API | [`report/mod.rs`](../src/report/mod.rs) · [`library.rs`](../src/library.rs) |
 
-Rust decodes and compares sampled frames locally. For device operations, the Node.js adapter exchanges UI trees, images and actions with Rust over standard I/O and connects to Argent or the T3 Device panel. Help, scenario validation and Rust unit tests run without npm dependencies.
+Rust decodes and compares sampled frames locally. For Argent and panel operations, the Node.js adapter exchanges UI trees, images and actions with Rust over standard I/O and connects to Argent or the T3 Device panel. Help, scenario validation and Rust unit tests run without npm dependencies.
 
 From the repository root, run `cargo test --locked` for the Rust core. After building the release binary and installing the npm dependencies, run `npm test` for the CLI, device adapters and Node.js API.

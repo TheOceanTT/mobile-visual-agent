@@ -123,32 +123,44 @@ pub(super) fn annotate(source: &RgbaImage) -> (RgbaImage, Vec<Rect>) {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) async fn captions(img: &RgbaImage, marks: &[Rect]) -> anyhow::Result<Vec<String>> {
-    use anyhow::{Context, ensure};
-    use std::process::Stdio;
-    use tokio::{io::AsyncWriteExt, process::Command};
-    let mut child = Command::new("/usr/bin/osascript")
-        .args([
-            "-l",
-            "JavaScript",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/src/vision/ocr.js"),
-        ])
-        .env_remove("GEMINI_API_KEY")
-        .env_remove("VISION_TOKEN")
-        .env_remove("ARGENT_AUTH_TOKEN")
-        .stdin(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("vision_ocr_unavailable")?;
-    let mut pipe = child.stdin.take().context("vision_ocr_unavailable")?;
-    pipe.write_all(&crate::visual::png(img)?).await?;
-    drop(pipe);
-    let out = child.wait_with_output().await?;
-    ensure!(out.status.success(), "vision_ocr_failed");
-    let lines: Vec<(String, f64, f64, f64, f64)> =
-        serde_json::from_slice(&out.stdout).context("invalid_ocr_result")?;
+pub(super) fn captions(img: &RgbaImage, marks: &[Rect]) -> anyhow::Result<Vec<String>> {
+    use anyhow::Context;
+    use objc2::{AnyThread, rc::autoreleasepool};
+    use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
+    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest};
+    let lines = autoreleasepool(|_| -> anyhow::Result<Vec<_>> {
+        let data = NSData::with_bytes(&crate::visual::png(img)?);
+        let handler = VNImageRequestHandler::initWithData_options(
+            VNImageRequestHandler::alloc(),
+            &data,
+            &NSDictionary::new(),
+        );
+        // Vision 的构造与归一化 CGRect 访问器没有指针参数，识别对象只在本次调用内使用。
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLanguages(&NSArray::from_retained_slice(&[
+            NSString::from_str("en-US"),
+            NSString::from_str("zh-Hans"),
+        ]));
+        request.setUsesLanguageCorrection(false);
+        handler
+            .performRequests_error(&NSArray::<VNRequest>::from_slice(&[&request]))
+            .map_err(|_| anyhow::anyhow!("vision_ocr_failed"))?;
+        let mut lines = Vec::new();
+        for obs in request.results().context("invalid_ocr_result")?.iter() {
+            let Some(first) = obs.topCandidates(1).firstObject() else {
+                continue;
+            };
+            let r = unsafe { obs.boundingBox() };
+            lines.push((
+                first.string().to_string(),
+                r.origin.x,
+                1. - r.origin.y - r.size.height,
+                r.size.width,
+                r.size.height,
+            ));
+        }
+        Ok(lines)
+    })?;
     Ok(marks
         .iter()
         .map(|r| {

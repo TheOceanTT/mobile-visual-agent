@@ -72,6 +72,8 @@ function proofs(row, index) {
 
 if (r.vision) {
   $('title').textContent='纯视觉 · '+(r.vision.local?'本地回归':'首次探索')
+  const geo = r.vision.geometry
+  if(geo) add($('steps'),'small',[r.driver,r.vision.provider,'画面 '+geo.video.join('×'),'输入 '+geo.input.join('×'),'方向 '+geo.rotation*90+'°'].join(' · '))
   add($('steps'),'small','初始化 '+(r.vision.setupMs??'—')+' ms'+(r.visualCaseSaved?' · 已保存 visual-case.json':''))
 }
 if (r.steps.length) {
@@ -97,6 +99,8 @@ if (r.steps.length) {
     if (s.timing) {
       const labels = {locateMs:'匹配',gateMs:'门禁',frameAgeMs:'帧龄',captureMs:'采集', decisionMs:'决策', conditionMs:'条件处理', settleMs:'稳定检查', dispatchMs:'派发时刻 +', ackMs:'回执', responseMs:'结果确认', totalMs:'总计'}
       const times = Object.entries(labels).filter(([k]) => s.timing[k] != null).map(([k,label]) => label+' '+s.timing[k]+' ms')
+      if (s.beforeSeq) times.push('动作前 #'+s.beforeSeq)
+      if (s.receipt) times.push(s.receipt==='acknowledged'?(r.driver==='scrcpy'?'触控已写入':'驱动已应答'):'回执未知')
       if (s.proofSeq) times.push('验收帧 #'+s.proofSeq)
       if (s.planned) times.unshift('预排 '+s.planned+' 步')
       if (s.prefetched) times.unshift('复用上一页定位')

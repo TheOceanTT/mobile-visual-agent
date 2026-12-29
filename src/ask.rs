@@ -18,11 +18,15 @@ use tokio::time::timeout;
 pub struct Args {
     /// A single goal. Omit it to type the goal on stdin.
     pub goal: Option<String>,
+    #[arg(long, value_enum, default_value = "argent")]
+    driver: crate::native::DriverKind,
+    #[arg(long, value_enum)]
+    provider: Option<crate::vision::Provider>,
     /// Plan directly from video. Never supply an accessibility tree.
     #[arg(long)]
     vision_only: bool,
     /// Keep verified visual templates locally for replay
-    #[arg(long, requires = "vision_only")]
+    #[arg(long)]
     save_visual_case: bool,
     #[arg(long)]
     device: Option<String>,
@@ -129,24 +133,36 @@ pub async fn start(args: Args, gemini: bool) -> Result<u8> {
     let allow_screen = args.allow_screen || enabled("MVA_ALLOW_SCREEN");
     let allow_ui = args.allow_ui || enabled("MVA_ALLOW_UI");
     let actions = args.allow_actions || enabled("MVA_ALLOW_ACTIONS");
-    let model = if gemini {
+    let native = args.driver != crate::native::DriverKind::Argent;
+    ensure!(
+        !args.save_visual_case || args.vision_only || native,
+        "invalid_vision_options"
+    );
+    let provider = args.provider.unwrap_or_default();
+    if native || args.provider.is_some() {
+        ensure!(gemini && native, "provider_requires_native_driver");
+        ensure!(actions, "action_permission_required");
         ensure!(allow_screen, "screen_permission_required");
-        VisionModel::gemini()?
-    } else {
-        VisionModel::configured()?
-    };
-    if args.vision_only {
+        provider.validate()?;
+    }
+    if args.vision_only || native {
         ensure!(
             gemini && !allow_ui && !args.video && !args.evidence,
             "invalid_vision_options"
         );
         if actions {
+            ensure!(allow_screen, "screen_permission_required");
+            if !native {
+                crate::gemini::check_key()?;
+            }
             ensure!(
                 args.stream_url.is_none() && env::var_os("MVA_STREAM_URL").is_none(),
                 "stream_is_read_only"
             );
             return crate::runner::run(
                 Options {
+                    driver: args.driver,
+                    provider,
                     mode: "hybrid".into(),
                     natural: true,
                     json_output: args.json || enabled("MVA_JSON"),
@@ -167,6 +183,12 @@ pub async fn start(args: Args, gemini: bool) -> Result<u8> {
         }
         ensure!(!args.save_visual_case, "action_permission_required");
     }
+    let model = if gemini {
+        ensure!(allow_screen, "screen_permission_required");
+        VisionModel::gemini()?
+    } else {
+        VisionModel::configured()?
+    };
     let plan: Plan = infer(&model, ROUTE, goal, None).await?;
     let stream = args.stream_url.or_else(|| env::var("MVA_STREAM_URL").ok());
     ensure!(!args.live || stream.is_none(), "stream_device_conflict");
@@ -356,6 +378,19 @@ pub fn explain(reason: &str) -> &str {
         "input_not_focused" => "请先聚焦唯一的普通输入框。",
         "input_not_authorized" => "输入内容须由用户明确指定，使用输入「草稿」格式。",
         "unsupported_action" => "当前驱动不支持此动作。",
+        "xctest_unavailable" => "请先启动 MVARunner，并检查本机转发端口。",
+        "missing_xctest_token" | "invalid_xctest_token" => "请设置本次会话的 MVA_XCTEST_TOKEN。",
+        "xctest_unauthorized" => "请核对测试应用和本次 Runner 会话密钥。",
+        "xctest_use_endpoint" => "XCTest 通过 MVA_XCTEST_PORT 连接手机，请省略 --device。",
+        "wda_connection_failed" => "请检查 WDA 是否已启动，并核对本机控制端口。",
+        "wda_use_endpoint" => {
+            "WDA 通过 MVA_WDA_URL 和 MVA_WDA_MJPEG_URL 选择手机，请去掉 --device。"
+        }
+        "wda_video_mismatch" => "控制端截图与视频流明显不符，请核对两个端口是否指向同一台设备。",
+        "geometry_changed" | "stream_geometry_changed" => {
+            "屏幕方向或尺寸发生变化，已停止派发。请恢复录制时的布局。"
+        }
+        "scrcpy_start_failed" => "请检查 ADB 调试授权和 scrcpy-server 版本。",
         "visual_foreground_unsupported" => "当前设备无法独立验证前台应用，纯视觉操作已停止。",
         "visual_app_required" => "请用 --app 指定已打开的测试应用。",
         "unsupported_visual_goal" => "请把每个操作写成独立短句，并注明滑动方向。",

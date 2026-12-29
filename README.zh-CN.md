@@ -6,7 +6,25 @@
 
 ![合成 MJPEG 回环测试报告，48 帧中第 6 帧闪回，三条用例分别失败、通过、需复核](docs/images/runtime.zh-CN.svg)
 
-## 快速开始
+## Rust 直连手机 · 实验功能
+
+打开直播间并设置 `APP` 和 `GEMINI_API_KEY`。[接好设备](docs/GUIDE.zh-CN.md#原生直连)后，Android 用 `scrcpy`，iPhone 可用[自研 XCTest Runner](ios/README.md)（`DRIVER=xctest`）或 `wda`。这条路径不需要 Node.js、Argent 或 FFmpeg。
+
+```sh
+cargo build --release --locked --features realtime
+MVA=./target/release/mobile-visual-agent
+DRIVER=scrcpy
+"$MVA" live --driver "$DRIVER" --app "$APP" --allow-screen --allow-actions --companion \
+  '打开商品列表，向上滑动一次，收起列表'
+```
+
+陪看页里逐步确认并保存用例。回到起始画面，把输出路径赋给 `CASE`，即可在本地回归。
+
+```sh
+"$MVA" run --driver "$DRIVER" --app "$APP" --allow-actions --visual-case "$CASE"
+```
+
+## Argent 快速开始
 
 安装 [Rust](https://rustup.rs/) 和 [Node.js](https://nodejs.org/) 24.x（24.15 及以上）。最后一行离线检查模板，无需手机或模型密钥。
 

@@ -73,7 +73,10 @@ impl Trees {
 
 impl Driver {
     pub async fn tree_stats(&self) -> Value {
-        let wire = self.wire.lock().await;
+        let Some(wire) = &self.wire else {
+            return json!({"reads":0,"cacheHits":0,"patches":0,"reusedNodes":0});
+        };
+        let wire = wire.lock().await;
         let t = &wire.trees;
         json!({"reads":t.reads,"cacheHits":t.hits,"patches":t.updates,"reusedNodes":t.reused})
     }
@@ -88,7 +91,12 @@ impl Driver {
     }
 
     async fn read_tree(&self, app: &str, locating: bool) -> Result<Vec<Node>> {
-        let mut wire = self.wire.lock().await;
+        let mut wire = self
+            .wire
+            .as_ref()
+            .context("vision_operation_forbidden")?
+            .lock()
+            .await;
         let visual = self.live.as_ref().map(|live| live.revision()).transpose()?;
         let generation = self.control().map(|c| c.generation());
         let trees = &mut wire.trees;

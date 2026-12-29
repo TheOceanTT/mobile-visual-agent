@@ -80,6 +80,20 @@ mva_run --app com.apple.Preferences \
 - `--expect 通用` 单独核对结束时能否看到「通用」。如果读到了版本但没有回到预期页面，任务仍可能失败。
 - `file` 指向本次报告。想看它点了几次、每一步是否成功，可以打开这个文件，或把输出中的 `id` 传给 `"$MVA" status "运行 ID"`。
 
+## 原生直连
+
+在仓库根目录执行 `cargo build --release --locked --features realtime`。只用 WDA 可省去 `--features realtime`。设备先进入测试页面。把 `APP` 设为前台应用的包名或 Bundle ID。
+
+- **Android** 使用 `--driver scrcpy`。安装 ADB，授权 USB 调试，多台在线时传 `--device 序列号`。首次运行通过 SkyPhone 下载并校验 scrcpy-server 5.1，也可预置 `SKYPHONE_SCRCPY_SERVER`。视频和触控通道独立，静屏过期时才补取截图。
+- **iPhone · 自研 Runner** 使用 [`--driver xctest`](../ios/README.md)。独立 XCTest 测试包通过同一条本机连接传输画面与手势回执，仅限已打开的前台应用。
+- **iPhone · WDA** 使用 `--driver wda`。先签名并运行独占的 [WebDriverAgent](https://github.com/appium/WebDriverAgent)，将同一台设备的控制和 MJPEG 端口转到本机。默认 `MVA_WDA_URL=http://127.0.0.1:8100` 和 `MVA_WDA_MJPEG_URL=http://127.0.0.1:9100`。换机改两个地址，省略 `--device`。启动时会核对一张截图，明显不符时停止。相同画面无法证明设备身份。
+- **推理** 默认 `--provider gemini` 使用 `GEMINI_API_KEY`。每轮发送带编号的整屏和文字，等待模型时最多每秒补一张变化画面。使用 `--provider compatible` 时配置支持图像的 Chat Completions 完整地址 `VISION_URL`、`VISION_MODEL` 和可选的 `VISION_TOKEN`，每轮只发决策图。不要使用真实私密数据。
+- **接管** 在[快速示例](../README.zh-CN.md)的陪看页点击开始。推理中或等待批准时可以换目标。旧批准立即失效，新目标从当前页面重新规划。已发出的手势不能撤回。换过目标的任务标为 `review`，不生成回归基线。无人值守探索可用 `--save-visual-case` 替换 `--companion`，需要 macOS Vision 能唯一识别目标文字。
+- **回归** 原生 v2 用例绑定应用、平台、视频尺寸、输入尺寸和方向。屏幕旋转或比例变化时中止，重新录制后再跑。回放不调用模型、不上传画面、不读控件树。用例包含真实局部截图，只在可信环境保存。仅支持全屏、无黑边的低风险点击、长按和滑动。
+- **验收** 在 HTML 中查看每一步的动作前帧、回执、验收帧和耗时。JSON 保留 `target` 与 `proofRegion`。只有独立结果区域发生变化并匹配录制模板才通过。它只能验证选定区域。设备回执成功但画面未变化，回放仍然失败。退出码为通过 0、失败 1、需复核 2、错误 3、停止 4。
+
+以下是保留的 Argent v1 用例路径。两种用例格式分别录制和回放。
+
 ## 纯视觉回归
 
 **实验功能。** 安装 FFmpeg，设置 `GEMINI_API_KEY` 和应用包名 `APP`，在测试设备上打开目标页面。首次探索用 Gemini Live，每个动作单独写一个短句，滑动要给方向。把示例中的文字换成实际页面上的内容。

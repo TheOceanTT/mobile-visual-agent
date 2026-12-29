@@ -59,7 +59,7 @@ struct Wire {
     pixels_only: bool,
     trees: tree::Trees,
     input: Lines<BufReader<Box<dyn AsyncRead + Unpin + Send>>>,
-    output: Box<dyn AsyncWrite + Unpin + Send>,
+    output: Option<Box<dyn AsyncWrite + Unpin + Send>>,
 }
 impl Wire {
     pub async fn receive(&mut self) -> Result<Value> {
@@ -92,8 +92,9 @@ impl Wire {
         }
         let mut bytes = serde_json::to_vec(&v)?;
         bytes.push(b'\n');
-        self.output.write_all(&bytes).await?;
-        self.output.flush().await?;
+        let output = self.output.as_mut().context("driver_disconnected")?;
+        output.write_all(&bytes).await?;
+        output.flush().await?;
         Ok(())
     }
     pub async fn call(&mut self, op: &str, args: Value) -> Result<Value> {
@@ -106,7 +107,8 @@ impl Wire {
     }
 }
 pub struct Driver {
-    wire: Arc<Mutex<Wire>>,
+    wire: Option<Arc<Mutex<Wire>>>,
+    pub native: Option<crate::native::Device>,
     pub live: Option<Live>,
     child: Option<Child>,
     dir: Option<std::path::PathBuf>,
@@ -115,8 +117,22 @@ pub struct Driver {
     pub library: bool,
 }
 impl Driver {
+    pub fn native(device: crate::native::Device, dir: &Path) -> Self {
+        Self {
+            native: Some(device),
+            wire: None,
+            live: None,
+            child: None,
+            dir: Some(dir.into()),
+            batch: false,
+            monitor: false,
+            library: false,
+        }
+    }
     pub async fn restrict_to_pixels(&self) {
-        self.wire.lock().await.pixels_only = true;
+        if let Some(wire) = &self.wire {
+            wire.lock().await.pixels_only = true;
+        }
     }
     pub fn launch(device: &str, panel: Option<&Path>, dir: &Path, id: &str) -> Result<Self> {
         let mut cmd = Command::new("node");
@@ -143,12 +159,13 @@ impl Driver {
         let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(child.stdout.take().unwrap());
         let output = Box::new(child.stdin.take().unwrap());
         Ok(Self {
-            wire: Arc::new(Mutex::new(Wire {
+            native: None,
+            wire: Some(Arc::new(Mutex::new(Wire {
                 pixels_only: false,
                 trees: Default::default(),
                 input: BufReader::new(input).lines(),
-                output,
-            })),
+                output: Some(output),
+            }))),
             live: None,
             child: Some(child),
             dir: Some(dir.into()),
@@ -160,12 +177,13 @@ impl Driver {
     pub fn library() -> Self {
         let input: Box<dyn AsyncRead + Unpin + Send> = Box::new(io::stdin());
         Self {
-            wire: Arc::new(Mutex::new(Wire {
+            native: None,
+            wire: Some(Arc::new(Mutex::new(Wire {
                 pixels_only: false,
                 trees: Default::default(),
                 input: BufReader::new(input).lines(),
-                output: Box::new(io::stdout()),
-            })),
+                output: Some(Box::new(io::stdout())),
+            }))),
             live: None,
             child: None,
             dir: None,
@@ -208,13 +226,31 @@ impl Driver {
         }
     }
     pub async fn receive(&self) -> Result<Value> {
-        self.wire.lock().await.receive().await
+        self.wire
+            .as_ref()
+            .context("vision_operation_forbidden")?
+            .lock()
+            .await
+            .receive()
+            .await
     }
     pub async fn send(&self, v: Value) -> Result<()> {
-        self.wire.lock().await.send(v).await
+        self.wire
+            .as_ref()
+            .context("vision_operation_forbidden")?
+            .lock()
+            .await
+            .send(v)
+            .await
     }
     pub async fn call(&self, op: &str, args: Value) -> Result<Value> {
-        self.wire.lock().await.call(op, args).await
+        self.wire
+            .as_ref()
+            .context("vision_operation_forbidden")?
+            .lock()
+            .await
+            .call(op, args)
+            .await
     }
     pub async fn image(&mut self, regions: Option<Vec<Rect>>) -> Result<Arc<image::RgbaImage>> {
         if let Some(live) = &mut self.live {
@@ -223,11 +259,21 @@ impl Driver {
         Ok(Arc::new(decode(&self.capture().await?)?))
     }
     pub async fn close(&mut self) -> Result<Option<String>> {
+        if let Some(n) = &mut self.native {
+            n.close().await?;
+            return Ok(None);
+        }
         let Some(child) = &mut self.child else {
             return Ok(None);
         };
-        let mut wire = self.wire.lock().await;
-        wire.output.shutdown().await?;
+        let mut wire = self
+            .wire
+            .as_ref()
+            .context("vision_operation_forbidden")?
+            .lock()
+            .await;
+        // 关闭 stdin 文件描述符，桥接进程才能收到 EOF 并释放设备锁。
+        drop(wire.output.take());
         // 取消任务时可能还有未消费的响应，只有最后一行是 Argent 的清理结果。
         let last = timeout(Duration::from_secs(38), async {
             let mut last = None;
@@ -283,6 +329,18 @@ impl Driver {
         generation: u64,
     ) -> Result<()> {
         let live = self.live.as_ref().context("live_required")?;
+        if let Some(n) = &self.native {
+            let gesture = n.gesture(rect, action)?;
+            live.gate.check(rect)?;
+            if let Some(c) = self.control() {
+                c.commit_at(Some(generation))?;
+            }
+            n.dispatch(gesture).await?;
+            if let Some(c) = self.control() {
+                c.phase("observing");
+            }
+            return Ok(());
+        }
         self.dispatch_at(
             live,
             rect,
@@ -301,7 +359,7 @@ impl Driver {
         let gate = live.gate.clone();
         let control = live.control().cloned();
 
-        let wire = self.wire.clone();
+        let wire = self.wire.clone().context("vision_operation_forbidden")?;
         let dir = self.dir.clone();
         // 动作通道保持单飞。外层取消会丢弃 JoinSet，不能留下等待派发的点击。
         let mut actions = tokio::task::JoinSet::new();

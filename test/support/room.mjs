@@ -9,7 +9,7 @@ const font = {
   P:'75744',C:'74447',A:'25755',B:'65656',T:'72222',R:'75765',
   X:'55255',M:'57755',U:'55557',D:'65556',N:'57775'
 }
-function room(page) {
+export function room(page) {
   const img=new PNG({width:320,height:480})
   const fill=(x,y,w,h,color)=>{
     for(let v=y;v<y+h;v++)for(let u=x;u<x+w;u++) img.data.writeUInt32BE(color,(v*320+u)*4)
@@ -47,15 +47,14 @@ function room(page) {
   return PNG.sync.write(img)
 }
 
-export async function roomStream(t,state){
+export async function roomFrames(state){
   const images=await Promise.all([0,1,2].map(async page=>{
     const child=spawn('ffmpeg',['-v','error','-f','rawvideo','-pix_fmt','rgba','-s','320x480','-i','pipe:0','-frames:v','1','-threads','1','-q:v','2','-c:v','mjpeg','-f','image2pipe','pipe:1'])
     const buffers=[]
     child.stdout.on('data',part=>buffers.push(part))
     child.stdin.end(PNG.sync.read(room(page)).data)
     if ((await once(child,'close'))[0]) throw Error('room_encode_failed')
-    const stdout=Buffer.concat(buffers)
-    return Buffer.concat([Buffer.from('--BoundaryString\r\nContent-type: image/jpeg\r\nContent-Length: '+stdout.length+'\r\n\r\n'),stdout,Buffer.from('\r\n')])
+    return Buffer.concat(buffers)
   }))
   state.page=0
   state.onTap=()=>{
@@ -68,6 +67,14 @@ export async function roomStream(t,state){
     if(state.page===1&&fromX>.1&&fromX<.9&&fromY>toY&&toY>.32)state.page=2
     else state.miss=true
   }
+  return images
+}
+
+export async function roomStream(t,state){
+  const images=(await roomFrames(state)).map(bytes=>Buffer.concat([
+    Buffer.from('--BoundaryString\r\nContent-type: image/jpeg\r\nContent-Length: '+bytes.length+'\r\n\r\n'),
+    bytes,Buffer.from('\r\n')
+  ]))
   const server=createServer((req,res)=>{
     res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=BoundaryString'})
     const timer=setInterval(()=>res.write(images[state.page]),40)

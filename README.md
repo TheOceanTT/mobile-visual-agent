@@ -6,7 +6,25 @@ Control a phone with natural language, watch each action live, or run regression
 
 ![Synthetic MJPEG test report showing a one-frame reversal at 283 ms and three case outcomes](docs/images/runtime.svg)
 
-## Quick start
+## Direct Rust drivers · Experimental
+
+Open a livestream and set `APP` and `GEMINI_API_KEY`. [Connect the device](docs/GUIDE.md#direct-drivers) using `scrcpy` for Android or the [standalone XCTest runner](ios/README.md) (`DRIVER=xctest`) or `wda` for iPhone. This path runs without Node.js, Argent or FFmpeg.
+
+```sh
+cargo build --release --locked --features realtime
+MVA=./target/release/mobile-visual-agent
+DRIVER=scrcpy
+"$MVA" live --driver "$DRIVER" --app "$APP" --allow-screen --allow-actions --companion \
+  'Open the product list, swipe up once, close the list'
+```
+
+Approve each step in Companion and save the case. Return to the start screen, set `CASE` to the printed path and replay locally.
+
+```sh
+"$MVA" run --driver "$DRIVER" --app "$APP" --allow-actions --visual-case "$CASE"
+```
+
+## Argent quick start
 
 Install [Rust](https://rustup.rs/) and [Node.js](https://nodejs.org/) 24.x (24.15 or later). The last command checks the template offline without a device or model key.
 
